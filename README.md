@@ -57,7 +57,7 @@ En los dos modos: **rueda** o **+ −** zoom (en vídeos, la rueda sobre la barr
 
 ### Windows
 
-1. Descarga la última versión (un zip con `Pachiri.exe`, `libmpv-2.dll`, la carpeta `vulkan` e `instalar.ps1`) y descomprímela.
+1. Descarga `Pachiri-…-windows-x64.zip` (lleva `Pachiri.exe`, `libmpv-2.dll`, la carpeta `vulkan` e `instalar.ps1`) y descomprímelo.
 2. Ejecuta `instalar.ps1` (clic derecho → *Ejecutar con PowerShell*). Copia Pachiri a
    `%LOCALAPPDATA%\Pachiri`, lo añade al menú Inicio y lo registra para fotos y vídeos. No necesita permisos de
    administrador.

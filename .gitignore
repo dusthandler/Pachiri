@@ -18,3 +18,6 @@ instalar.bat
 
 # Linux: carpetas de compilación y empaquetado
 linux/build*/
+
+# Descargas preparadas para publicar
+dist/

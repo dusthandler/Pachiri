@@ -1,0 +1,25 @@
+Pachiri — visor de fotos y vídeos ligero y rápido
+https://github.com/dusthandler/Pachiri
+
+INSTALAR
+  Clic derecho en «instalar.ps1» → «Ejecutar con PowerShell». Copia Pachiri a %LOCALAPPDATA%\Pachiri, lo
+  añade al menú Inicio y lo registra para fotos y vídeos. No necesita permisos de administrador.
+  Para usarlo por defecto: Configuración → Aplicaciones → Aplicaciones predeterminadas → Pachiri.
+  «desinstalar.ps1» lo deshace todo.
+
+  También funciona sin instalar: abre Pachiri.exe directamente (libmpv-2.dll y la carpeta «vulkan» tienen que
+  estar a su lado).
+
+REQUISITOS
+  Windows 10 u 11 de 64 bits.
+
+ATAJOS
+  ← →  anterior / siguiente      Rueda  zoom              0  ajustar     1  tamaño real
+  R / L  girar                   H  voltear               C  recortar    Ctrl+S  guardar
+  B  miniaturas                  I  información           T  fondo de transparencia
+  F  pantalla completa           Supr  a la Papelera      Ctrl+E  mostrar en el Explorador
+  Vídeo: Espacio pausa, ← → 5 s, ↑ ↓ volumen, M silencio, S subtítulos, A audio, < > velocidad
+
+LICENCIA
+  Pachiri es software libre (GPL-3.0-or-later, ver LICENSE.txt). libmpv-2.dll y vulkan-1.dll tienen sus
+  propias licencias, detalladas en THIRD_PARTY_NOTICES.md.
