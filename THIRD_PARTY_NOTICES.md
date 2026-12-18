@@ -1,0 +1,57 @@
+# Componentes de terceros
+
+Pachiri (el código de este repositorio) es GPL-3.0-or-later. Junto a `Pachiri.exe` se distribuyen, sin modificar,
+**`libmpv-2.dll`** (el motor de reproducción de vídeo, que Pachiri carga solo cuando abres un vídeo) y
+**`vulkan\vulkan-1.dll`** (el cargador de Vulkan, solo para PC que no lo tengan).
+
+## libmpv-2.dll
+
+| | |
+|---|---|
+| Proyecto | mpv — https://mpv.io · https://github.com/mpv-player/mpv |
+| Versión | mpv v0.42.0-269-gafd386480 (cliente API 2.7) con FFmpeg N-129782-ga08586ab6 |
+| Compilación | shinchiro/mpv-winbuild-cmake, publicación `20261210` — https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261210 |
+| Archivo de origen | `mpv-dev-x86_64-20261210-git-afd386480c.7z` (SHA-256 `9f7cb0c52e4e1297aa5ab2e33fe59273b81646a8d93b9361042d8d4c875d3af5`) |
+| DLL | `libmpv-2.dll` (SHA-256 `0cdea144d82472c0fa7b74e6184d30cbea123d2bcad9f4f8dec9bded4fccb62a`) |
+| Licencia del conjunto | **GPL v3 o posterior** (mpv compilado en modo GPL; FFmpeg con `--enable-gpl --enable-version3`) |
+
+La receta de compilación (`packages/*.cmake` del repositorio anterior) indica la versión y la licencia exactas de
+cada biblioteca incluida. Las principales:
+
+| Biblioteca | Para qué | Licencia |
+|---|---|---|
+| mpv | Reproductor | GPL-2.0-or-later (partes LGPL) |
+| FFmpeg | Demuxers y decodificadores | GPL-3.0-or-later (esta compilación) |
+| libplacebo | Renderizado de vídeo en GPU | LGPL-2.1-or-later |
+| libass, FreeType, HarfBuzz, FriBidi, fontconfig | Subtítulos y texto | ISC, FTL, MIT, LGPL-2.1, MIT |
+| dav1d, libaom, libvpx, x264, x265, SVT-AV1 | Códecs de vídeo | BSD-2, BSD-2, BSD-3, GPL-2.0+, GPL-2.0+, BSD-3-Clause-Clear |
+| Opus, Vorbis, Speex, LAME, libsoxr, Rubber Band | Audio | BSD-3, BSD-3, BSD-3, LGPL-2.0+, LGPL-2.1+, GPL-2.0+ |
+| libdvdcss, libdvdread, libdvdnav, libbluray | DVD y Blu-ray | GPL-2.0-or-later, GPL-2.0+, GPL-2.0+, LGPL-2.1+ |
+| shaderc, glslang, SPIRV-Cross | Compilación de shaders | Apache-2.0 y BSD-3 |
+| LuaJIT, MuJS | Scripts de mpv (Pachiri no los usa) | MIT, ISC |
+| zlib, libpng, libjpeg-turbo, libwebp, libjxl, lcms2, zimg | Imágenes y color | Zlib, libpng, IJG/BSD-3, BSD-3, BSD-3, MIT, WTFPL |
+| libcurl, LibreSSL, libssh, libxml2 | Red y formatos (Pachiri solo abre archivos locales) | curl, OpenSSL/ISC, LGPL-2.1, MIT |
+
+## vulkan\vulkan-1.dll
+
+| | |
+|---|---|
+| Proyecto | Vulkan Loader (Khronos Group), compilado y firmado por LunarG — https://github.com/KhronosGroup/Vulkan-Loader |
+| Versión | Vulkan Runtime 1.4.357.0, componentes redistribuibles (`VulkanRT-X64-1.4.357.0-Components.zip`) |
+| DLL | `vulkan-1.dll` (SHA-256 `cd862090370454630b31b174e3d4eb474fda38ea034998d1fe1767b0c99a8696`) |
+| Licencia | Apache-2.0 y MIT (texto completo en `vulkan\VulkanRT-License.txt`) |
+
+Pachiri solo la carga si Windows no tiene ya un cargador de Vulkan instalado por el controlador de la gráfica.
+
+## Código fuente
+
+- Pachiri: este repositorio.
+- libmpv y sus bibliotecas: el código de cada componente está en su proyecto original, en las versiones que fija
+  la receta de compilación indicada arriba. Si distribuyes Pachiri y alguien te pide el código fuente exacto de la
+  DLL que acompaña a tu versión, debes poder dárselo (GPL v3, sección 6).
+
+## Patentes y DVD
+
+Algunos formatos (H.264, HEVC, AAC…) están cubiertos por patentes en ciertos países. Pachiri no incluye
+codificadores propios ni cobra por los códecs; es la misma situación que VLC o mpv.
+`libdvdcss` (lectura de DVD cifrados) es legal en la mayoría de países, pero su estatus en EE. UU. es discutido.

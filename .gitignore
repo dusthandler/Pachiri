@@ -1,0 +1,17 @@
+# Compilación
+build/
+*.obj
+*.res
+*.pdb
+
+# Dependencias: se descargan con third_party/get_deps.ps1 (libmpv pesa más de 100 MB, el límite de GitHub)
+third_party/mpv/
+third_party/vulkan/
+
+# Copias y pruebas locales
+_copia_original_antigravity/
+pruebas/
+
+# Atajos locales: compilan e instalan con doble clic y guardan la salida en build\
+compilar.bat
+instalar.bat
