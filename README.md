@@ -6,19 +6,20 @@
 
 <p align="center">Visor de fotos y vídeos ligero y rápido. Abre tus fotos y vídeos en un parpadeo.</p>
 
-Pachiri (ぱちり) es, en japonés, el sonido de un parpadeo o del clic de una cámara. Por ahora es para Windows;
-la versión para Linux está en camino.
+Pachiri (ぱちり) es, en japonés, el sonido de un parpadeo o del clic de una cámara. Funciona en **Windows** y
+**Linux**.
 
-Pachiri está escrito en C++ directamente sobre Win32, Direct2D y WIC, sin frameworks. Abre una foto al instante,
-pasa a la siguiente sin esperas y no deja nada corriendo en segundo plano. Cuando abres un vídeo, carga el motor
-de [mpv](https://mpv.io) (el mismo que usan muchos reproductores) y, al volver a una foto, lo cierra del todo:
-las fotos van igual de rápidas que si el vídeo no existiera.
+Pachiri está escrito en C++ sin frameworks: en Windows directamente sobre Win32, Direct2D y WIC; en Linux sobre
+SDL3 y OpenGL, con la misma interfaz y los mismos atajos. Abre una foto al instante, pasa a la siguiente sin
+esperas y no deja nada corriendo en segundo plano. Cuando abres un vídeo, carga el motor de
+[mpv](https://mpv.io) (el mismo que usan muchos reproductores) y, al volver a una foto, lo cierra del todo: las
+fotos van igual de rápidas que si el vídeo no existiera.
 
 ## Qué hace
 
 **Fotos**
-- JPEG, PNG, WebP, GIF animado, BMP, TIFF (varias páginas), ICO, HEIC/HEIF y AVIF (estos dos con las extensiones
-  gratuitas de la Microsoft Store).
+- JPEG, PNG, WebP, GIF animado, BMP, TIFF (varias páginas), ICO, HEIC/HEIF y AVIF (en Windows, estos dos con
+  las extensiones gratuitas de la Microsoft Store; en Linux vienen incluidos).
 - Respeta la orientación EXIF y el perfil de color de la foto.
 - Zoom suave, 1:1 real, pantalla completa, tira de miniaturas y panel de información (tamaño, cámara, EXIF…).
 - Girar, voltear y recortar. Los giros de JPEG se guardan **sin pérdida** cuando es posible.
@@ -49,10 +50,12 @@ las fotos van igual de rápidas que si el vídeo no existiera.
 
 En los dos modos: **rueda** o **+ −** zoom (en vídeos, la rueda sobre la barra cambia el volumen),
 **arrastrar** para moverte con zoom, **0** ajustar a la ventana, **1** tamaño real, **B** miniaturas,
-**F** pantalla completa, **Supr** a la Papelera, **Ctrl+O** abrir, **Ctrl+E** mostrar en el Explorador y
+**F** pantalla completa, **Supr** a la Papelera, **Ctrl+O** abrir, **Ctrl+E** mostrar en la carpeta y
 **Esc** salir.
 
 ## Instalar
+
+### Windows
 
 1. Descarga la última versión (un zip con `Pachiri.exe`, `libmpv-2.dll`, la carpeta `vulkan` e `instalar.ps1`) y descomprímela.
 2. Ejecuta `instalar.ps1` (clic derecho → *Ejecutar con PowerShell*). Copia Pachiri a
@@ -62,7 +65,20 @@ En los dos modos: **rueda** o **+ −** zoom (en vídeos, la rueda sobre la barr
 
 `desinstalar.ps1` lo deshace todo.
 
+### Linux
+
+1. Descarga `Pachiri-…-linux-x86_64.tar.gz` y descomprímelo donde quieras (por ejemplo en `~/Aplicaciones`).
+2. Ya puedes abrir `pachiri`. Para tenerlo en el menú de aplicaciones, ejecuta `./instalar.sh` dentro de la
+   carpeta; con `./instalar.sh --predeterminado` las fotos y vídeos se abrirán con Pachiri al hacer doble clic.
+   Es solo para tu usuario y no pide contraseña. `./desinstalar.sh` lo quita.
+
+La carpeta lleva todo lo que necesita (también el motor de vídeo), así que funciona igual en Ubuntu, Fedora,
+Nobara, Mint, Debian, Arch… de 2024 en adelante (glibc 2.39 o posterior), con X11 o Wayland. Usa la gráfica
+para decodificar vídeo con VA-API (Intel, AMD) y NVDEC (NVIDIA) cuando está disponible.
+
 ## Compilar
+
+### Windows
 
 Requisitos: Windows 10/11 x64 y *Build Tools para Visual Studio 2022* con «Desarrollo para el escritorio con C++».
 
@@ -80,6 +96,27 @@ versiones y comprueba su huella SHA-256:
 - **vulkan-1.dll**, el cargador oficial de Vulkan (LunarG). libmpv no arranca sin él aunque Pachiri reproduzca con
   Direct3D 11. Casi todos los PC ya lo tienen por el controlador de la gráfica; Pachiri solo usa su copia (carpeta
   `vulkan`) en los que no.
+
+### Linux
+
+Requisitos: CMake, Ninja, un compilador de C++20 y las bibliotecas de desarrollo de SDL3, FreeType, libpng,
+libjpeg-turbo, libwebp, giflib, libtiff, libheif, libexif, libmpv y FFmpeg. En Ubuntu 24.04 (SDL3 hay que
+compilarlo aparte si tu distribución no lo trae):
+
+```sh
+sudo apt install cmake ninja-build g++ libfreetype-dev libpng-dev libturbojpeg0-dev libwebp-dev libgif-dev \
+    libtiff-dev libheif-dev libheif-plugin-libde265 libheif-plugin-dav1d libexif-dev libmpv-dev \
+    libavformat-dev libavcodec-dev libswscale-dev libavutil-dev
+cd linux
+cmake -B build -G Ninja && cmake --build build
+./build/pachiri foto.jpg
+```
+
+libmpv y FFmpeg se cargan solo cuando hacen falta (el primer vídeo o su miniatura), como en Windows.
+
+`linux/packaging/build-portable.sh` prepara la carpeta portable de las descargas. Usa un FFmpeg y un libmpv
+compilados solo con lo que un reproductor necesita (decodificadores, sin codificadores ni extras), con
+`linux/packaging/build-deps.sh`; así la descarga pesa una fracción de lo que pesaría con los de la distribución.
 
 ## Licencia
 

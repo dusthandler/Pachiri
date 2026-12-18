@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.dusthandler.Pachiri</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Pachiri</name>
+  <summary>Visor de fotos y vídeos ligero y rápido</summary>
+  <summary xml:lang="en">Light and fast photo and video viewer</summary>
+  <description>
+    <p>Pachiri abre tus fotos y vídeos en un parpadeo. Recorre la carpeta con las flechas, haz zoom, gira,
+    recorta y reproduce vídeos con subtítulos y varias pistas de audio, todo en una ventana sencilla.</p>
+  </description>
+  <launchable type="desktop-id">pachiri.desktop</launchable>
+  <url type="homepage">https://github.com/dusthandler/Pachiri</url>
+  <developer id="io.github.dusthandler"><name>DustHandler</name></developer>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="1.0.0" date="2026-12-18"/>
+  </releases>
+</component>

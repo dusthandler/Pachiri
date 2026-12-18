@@ -1,0 +1,27 @@
+Pachiri — visor de fotos y vídeos ligero y rápido
+https://github.com/dusthandler/Pachiri
+
+CÓMO USARLO
+  Abre «pachiri» con doble clic, o desde la terminal:  ./pachiri foto.jpg
+  No hace falta instalar nada: todo lo que necesita está en esta carpeta.
+
+AÑADIRLO AL MENÚ DE APLICACIONES
+  ./instalar.sh                    Lo añade al menú (solo para tu usuario, sin contraseña).
+  ./instalar.sh --predeterminado   Además, las fotos y vídeos se abrirán con Pachiri al hacer doble clic.
+  ./desinstalar.sh                 Lo quita del menú. Después puedes borrar la carpeta.
+  Si mueves la carpeta a otro sitio, vuelve a ejecutar ./instalar.sh.
+
+REQUISITOS
+  Linux de 64 bits de 2024 o posterior (por ejemplo Ubuntu 24.04, Fedora 40, Debian 13, Linux Mint 22,
+  Arch o Nobara al día) con escritorio X11 o Wayland y OpenGL 3.3.
+
+ATAJOS
+  ← →  anterior / siguiente      Rueda  zoom              0  ajustar     1  tamaño real
+  R / L  girar                   H  voltear               C  recortar    Ctrl+S  guardar
+  B  miniaturas                  I  información           T  fondo de transparencia
+  F  pantalla completa           Supr  a la Papelera      Ctrl+E  mostrar en la carpeta
+  Vídeo: Espacio pausa, ← → 5 s, ↑ ↓ volumen, M silencio, S subtítulos, A audio, < > velocidad
+
+LICENCIA
+  Pachiri es software libre (GPL-3.0-or-later, ver LICENSE.txt). Las bibliotecas de la carpeta «lib» y sus
+  licencias se detallan en THIRD_PARTY_NOTICES.md y lib/PAQUETES.txt.
