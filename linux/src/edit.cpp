@@ -237,6 +237,8 @@ enum class Kind { Jpeg, Png, Bmp, Tiff, Webp, PngCopy };
 
 Kind KindFor(const SaveRequest& req) {
     if (req.animated) return Kind::PngCopy; // never destroy an animation
+    // Camera RAW files (.nef, .dng...) are TIFF inside: writing one back would replace the photo by its thumbnail
+    if (!IsImageExtension(LowerExt(req.path))) return Kind::PngCopy;
     if (req.format == "JPEG") return Kind::Jpeg;
     if (req.format == "PNG") return Kind::Png;
     if (req.format == "BMP") return Kind::Bmp;
