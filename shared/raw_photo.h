@@ -862,7 +862,7 @@ private:
     // Sensors with the pixels in diagonal (old Fujis) or not square (old Nikons): LibRaw decides the final size
     bool SpecialSize(int& w, int& h) {
         const Library& lib = Library::Get();
-        const float aspect = raw_->sizes.pixel_aspect;
+        const double aspect = raw_->sizes.pixel_aspect;
         if (raw_->idata.maker_index == LIBRAW_CAMERAMAKER_Fujifilm && raw_->idata.filters > 1000) {
             // Asking for the size leaves LibRaw unable to develop: another copy is asked
             libraw_data_t* r = lib.libraw_init(0);
@@ -878,8 +878,8 @@ private:
             if (!broken_) lib.libraw_close(r);
             return changed;
         }
-        if (aspect > 0.2f && aspect < 0.995f) h = (int)((float)h / aspect + 0.5f);
-        else if (aspect > 1.005f && aspect < 5.0f) w = (int)((float)w * aspect + 0.5f);
+        if (aspect > 0.2 && aspect < 0.995) h = (int)(h / aspect + 0.5);
+        else if (aspect > 1.005 && aspect < 5) w = (int)(w * aspect + 0.5);
         else return false;
         return true;
     }

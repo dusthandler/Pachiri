@@ -16,11 +16,11 @@ inline bool LoadJpegMemory(IWICImagingFactory* wic, const uint8_t* data, size_t 
 
 inline pachiri_raw::Photo::DecodeSmall RawLookDecoder(IWICImagingFactory* wic) {
     return [wic](const uint8_t* data, size_t size, int side, pachiri_raw::Look& look) {
-        LoadedImage small;
+        LoadedImage jpeg;
         LoadOptions opt;
         opt.maxW = opt.maxH = (UINT)side;
-        if (!LoadJpegMemory(wic, data, size, opt, 1, small, look.srgb) || small.frames.empty()) return false;
-        const DecodedFrame& f = small.frames[0];
+        if (!LoadJpegMemory(wic, data, size, opt, 1, jpeg, look.srgb) || jpeg.frames.empty()) return false;
+        const DecodedFrame& f = jpeg.frames[0];
         look.w = (int)f.width;
         look.h = (int)f.height;
         look.bgr = true;
@@ -54,13 +54,13 @@ inline bool LoadRawFile(IWICImagingFactory* wic, const std::wstring& path, Loade
         return false;
     }
     const int W = photo.Width(), H = photo.Height();
-    const bool small = opt.maxW > 0 && opt.maxH > 0;
-    const double scale = small ? (std::min)({ 1.0, (double)opt.maxW / W, (double)opt.maxH / H }) : 1.0; // to fit in that size
+    const bool fitted = opt.maxW > 0 && opt.maxH > 0;
+    const double scale = fitted ? (std::min)({ 1.0, (double)opt.maxW / W, (double)opt.maxH / H }) : 1.0; // to fit in that size
     const int w = (int)std::ceil(W * scale), h = (int)std::ceil(H * scale);
-    const bool thumbnail = small && (std::max)(w, h) <= 320; // for this even the smallest JPEG is good
+    const bool thumbnail = fitted && (std::max)(w, h) <= 320; // for this even the smallest JPEG is good
 
     bool ok = false;
-    if (small ? photo.HasPreview() || thumbnail : !opt.develop && photo.PreviewIsFull()) ok = LoadRawPreview(wic, photo, w, h, out);
+    if (fitted ? photo.HasPreview() || thumbnail : !opt.develop && photo.PreviewIsFull()) ok = LoadRawPreview(wic, photo, w, h, out);
     if (!ok) {
         out.frames.clear();
         out.error.clear();
@@ -90,8 +90,8 @@ inline bool LoadRawFile(IWICImagingFactory* wic, const std::wstring& path, Loade
     out.jpegHeight = (UINT)photo.PreviewHeight();
     out.jpegIsFull = photo.PreviewIsFull();
     // Developed whole, its own size counts: it can have a few pixels more than the JPEG
-    out.width = out.developed && !small ? f.width : (UINT)W;
-    out.height = out.developed && !small ? f.height : (UINT)H;
+    out.width = out.developed && !fitted ? f.width : (UINT)W;
+    out.height = out.developed && !fitted ? f.height : (UINT)H;
     out.isPreview = f.width != out.width || f.height != out.height;
     return true;
 }
