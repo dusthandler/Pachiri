@@ -1858,15 +1858,14 @@ private:
     }
 
     // Identifies the interactive element under the cursor: we only repaint when this changes
-    // Side arrows. With the details open, the left one goes next to the panel instead of over its text, and if the window
-    // is too narrow for that it is not there
+    // Side arrows. With the details open, the left one goes next to the panel instead of over its text (always, so that it
+    // stays under the mouse from one photo to the next), and if the window is too narrow for that it is not there
     D2D1_RECT_F ChevronRect(bool left) const {
         const D2D1_SIZE_F sz = GetClientDips();
         const D2D1_RECT_F vp = GetViewportRect();
         const float cy = (vp.top + vp.bottom) * 0.5f;
         float x = left ? 12.0f : sz.width - 52.0f;
-        if (left && settings_.showInfo && !cropMode_ && !image_.frames.empty() &&
-            infoPanelRect_.top < cy + 28.0f && infoPanelRect_.bottom > cy - 28.0f) {
+        if (left && settings_.showInfo && !cropMode_ && !image_.frames.empty() && infoPanelRect_.right > 0.0f) {
             x = infoPanelRect_.right + 12.0f;
             if (x + 40.0f > sz.width - 64.0f) return D2D1::RectF(-100.0f, -100.0f, -100.0f, -100.0f);
         }

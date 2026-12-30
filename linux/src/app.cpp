@@ -1590,12 +1590,12 @@ void App::MaybeRequestFullRes() {
 }
 
 // Which element is under the cursor: repaint only when it changes
-// Side arrows. With the details open, the left one goes next to the panel instead of over its text, and if the window is
-// too narrow for that it is not there
+// Side arrows. With the details open, the left one goes next to the panel instead of over its text (always, so that it
+// stays under the mouse from one photo to the next), and if the window is too narrow for that it is not there
 RectF App::ChevronRect(bool left) const {
     const float cy = ViewportRect().CY();
     float x = left ? 12.0f : W() - 52.0f;
-    if (left && settings_.showInfo && !cropMode_ && HasImage() && infoPanelRect_.t < cy + 28.0f && infoPanelRect_.b > cy - 28.0f) {
+    if (left && settings_.showInfo && !cropMode_ && HasImage() && infoPanelRect_.r > 0.0f) {
         x = infoPanelRect_.r + 12.0f;
         if (x + 40.0f > W() - 64.0f) return RectF(-100.0f, -100.0f, -100.0f, -100.0f);
     }
