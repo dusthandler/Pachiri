@@ -685,7 +685,7 @@ public:
         if (!lib.ok) return false;
         raw_ = lib.libraw_init(0);
         if (!raw_) return false;
-        lib.libraw_set_dataerror_handler(raw_, [](void* self, const char*, INT64) { static_cast<Photo*>(self)->damaged_ = true; }, this);
+        lib.libraw_set_dataerror_handler(raw_, [](void* self, const char*, auto) { static_cast<Photo*>(self)->damaged_ = true; }, this);
         if (!OpenFile(path) || Identify(raw_) != LIBRAW_SUCCESS) { Close(); return false; }
         ReadGeometry();
         ReadInfo();
