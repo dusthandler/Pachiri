@@ -9,6 +9,7 @@
 //
 // LibRaw is a library apart, loaded with the first RAW: whoever has none never pays for it.
 
+#include "pixels.h"
 #include "raw_files.h"
 
 #ifdef _WIN32
@@ -26,7 +27,6 @@
 #include <memory>
 #include <mutex>
 #include <string>
-#include <thread>
 #include <vector>
 
 #ifdef _WIN32
@@ -36,16 +36,14 @@
 #include <fcntl.h>
 #include <unistd.h>
 #endif
-#if defined(__SSE2__) || defined(_M_X64)
-#include <emmintrin.h>
-#define PACHIRI_SSE2
-#endif
 
 #ifndef PACHIRI_RAW_TRACE
 #define PACHIRI_RAW_TRACE(...) ((void)0) // the tests print here what is found in each photo
 #endif
 
 namespace pachiri_raw {
+
+using namespace pachiri; // pixels.h
 
 #ifdef _WIN32
 using Path = std::wstring;
@@ -101,28 +99,6 @@ private:
 };
 
 // ------------------------------------------------------------------------------------------------ small helpers
-inline unsigned WorkerCount() { return std::clamp(std::thread::hardware_concurrency(), 1u, 8u); }
-
-// Splits rows [0, n) among the processor's cores
-template <typename F>
-inline void ParallelRows(int n, F&& rows) {
-    const int parts = (std::min)((int)WorkerCount(), (std::max)(1, n / 64));
-    std::vector<std::thread> threads;
-    for (int i = 1; i < parts; ++i) {
-        threads.emplace_back([&, i] {
-#ifdef _WIN32
-            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); // never in the way of the window
-#endif
-            rows((int)((int64_t)n * i / parts), (int)((int64_t)n * (i + 1) / parts));
-        });
-    }
-    rows(0, (int)((int64_t)n / parts));
-    for (std::thread& t : threads) t.join();
-}
-
-inline float SrgbToLinear(float v) { return v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f); }
-inline float LinearToSrgb(float v) { return v <= 0.0031308f ? v * 12.92f : 1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f; }
-
 // Position between two pixels, in 256 steps, -> weights of the 4 pixels around (Catmull-Rom: it keeps the edges sharp)
 struct Weights {
     int16_t k[257][4]; // 16384 is one
@@ -198,15 +174,6 @@ inline JpegSize ReadJpegSize(const uint8_t* d, size_t n) {
         p += 2 + (((size_t)d[p + 2] << 8) | d[p + 3]);
     }
     return s;
-}
-
-// The JPEG carries a color profile: whoever knows how to use it does not have to guess
-inline bool HasColorProfile(const uint8_t* d, size_t n) {
-    for (size_t p = 2; p + 18 < n && d[p] == 0xFF && d[p + 1] != 0xDA;) {
-        if (d[p + 1] == 0xE2 && !memcmp(d + p + 4, "ICC_PROFILE", 11)) return true;
-        p += d[p + 1] == 0xFF ? 1 : 2 + (((size_t)d[p + 2] << 8) | d[p + 3]);
-    }
-    return false;
 }
 
 // ------------------------------------------------------------------------------------------------ the look of the JPEG
@@ -633,30 +600,6 @@ private:
 };
 
 } // namespace detail
-
-// Cameras can save their JPEG in Adobe RGB without saying so inside it. Shown as it is, it looks dull
-inline void AdobeToSrgb(uint8_t* px, int w, int h, bool bgr) {
-    static const std::vector<float> linear = [] {
-        std::vector<float> t(256);
-        for (int i = 0; i < 256; ++i) t[(size_t)i] = std::pow((float)i / 255.0f, 563.0f / 256.0f);
-        return t;
-    }();
-    static const std::vector<uint8_t> coded = [] {
-        std::vector<uint8_t> t(4097);
-        for (int i = 0; i <= 4096; ++i) t[(size_t)i] = (uint8_t)std::lround(255.0f * LinearToSrgb((float)i / 4096.0f));
-        return t;
-    }();
-    const int ri = bgr ? 2 : 0, bi = bgr ? 0 : 2;
-    ParallelRows(h, [&](int from, int to) {
-        for (uint8_t *q = px + (size_t)from * w * 4, *end = px + (size_t)to * w * 4; q != end; q += 4) {
-            const float r = linear[q[ri]], g = linear[q[1]], b = linear[q[bi]];
-            auto code = [](float v) { return coded[(size_t)(std::clamp(v, 0.0f, 1.0f) * 4096.0f + 0.5f)]; };
-            q[ri] = code(1.39835574f * r - 0.39835574f * g);
-            q[1] = code(g);
-            q[bi] = code(1.04293288f * b - 0.04293288f * g);
-        }
-    });
-}
 
 // ------------------------------------------------------------------------------------------------ one RAW file
 class Photo {

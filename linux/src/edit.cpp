@@ -107,17 +107,15 @@ fs::path MakeCopyPath(const fs::path& orig, const std::string& ext, bool cropped
     return p;
 }
 
-// Straight (not premultiplied) RGBA, transformed and cropped
-bool RenderPixels(const SaveRequest& req, std::vector<uint8_t>& out, int& w, int& h, bool& alpha, std::string& err) {
-    DecodedImage d = req.pixels ? *req.pixels : DecodeImage(req.path, 0, 0, true);
+// Straight (not premultiplied) RGBA, transformed and cropped. With a profile, the colors are the ones of the original file
+// and have to be written with it; without one, they are sRGB
+bool RenderPixels(const SaveRequest& req, std::vector<uint8_t>& out, int& w, int& h, bool& alpha, color::Profile& profile, std::string& err) {
+    DecodedImage d = req.pixels ? *req.pixels : DecodeToSave(req.path); // the first ones are of a RAW: without alpha
     if (!d.error.empty() || d.frames.empty()) { err = d.error.empty() ? "No se pudo leer la imagen" : d.error; return false; }
     std::vector<uint8_t> px = std::move(d.frames[0].rgba);
     w = d.width; h = d.height;
     alpha = d.hasAlpha;
-    for (size_t i = 0; i + 3 < px.size(); i += 4) { // un-premultiply
-        unsigned a = px[i + 3];
-        if (a && a != 255) for (int k = 0; k < 3; ++k) px[i + k] = (uint8_t)std::min(255u, (px[i + k] * 255u + a / 2) / a);
-    }
+    profile = std::move(d.profile);
     // rotation then horizontal flip (as shown on screen)
     int r = ((req.rotationSteps % 4) + 4) % 4;
     if (r || req.flipH) {
@@ -163,23 +161,72 @@ bool EncodeJpeg(const std::vector<uint8_t>& px, int w, int h, std::vector<uint8_
     return rc == 0;
 }
 
-bool EncodePng(const std::vector<uint8_t>& px, int w, int h, bool alpha, std::vector<uint8_t>& out) {
-    png_image img{};
-    img.version = PNG_IMAGE_VERSION;
-    img.width = w; img.height = h;
-    img.format = PNG_FORMAT_RGBA;
-    std::vector<uint8_t> rgb;
-    const void* src = px.data();
-    if (!alpha) {
-        img.format = PNG_FORMAT_RGB;
-        rgb.resize((size_t)w * h * 3);
-        for (size_t i = 0; i < (size_t)w * h; ++i) memcpy(&rgb[i * 3], &px[i * 4], 3);
-        src = rgb.data();
+// Puts the profile in a JPEG that has just been made
+void AddProfile(std::vector<uint8_t>& jpeg, const color::Profile& profile) {
+    const size_t kMost = 65535 - 16; // that a piece can have
+    const size_t count = (profile.size() + kMost - 1) / kMost;
+    if (count == 0 || count > 255) return;
+    std::vector<uint8_t> pieces;
+    for (size_t i = 0; i < count; ++i) {
+        const size_t from = i * kMost, n = std::min(kMost, profile.size() - from), len = n + 16;
+        const uint8_t head[] = { 0xFF, 0xE2, (uint8_t)(len >> 8), (uint8_t)len, 'I', 'C', 'C', '_', 'P', 'R', 'O', 'F', 'I', 'L', 'E', 0,
+                                 (uint8_t)(i + 1), (uint8_t)count };
+        pieces.insert(pieces.end(), head, head + sizeof(head));
+        pieces.insert(pieces.end(), profile.begin() + from, profile.begin() + from + n);
     }
-    png_alloc_size_t size = 0;
-    if (!png_image_write_to_memory(&img, nullptr, &size, 0, src, 0, nullptr)) return false;
-    out.resize(size);
-    return png_image_write_to_memory(&img, out.data(), &size, 0, src, 0, nullptr) != 0 && (out.resize(size), true);
+    jpeg.insert(jpeg.begin() + 2, pieces.begin(), pieces.end());
+}
+
+// Apart, without anything that has to be destroyed: libpng leaves with a jump when something fails
+bool WritePng(png_structp png, png_infop info, const uint8_t* px, int w, int h, bool alpha, const color::Profile& profile, std::vector<uint8_t>& out) {
+    if (setjmp(png_jmpbuf(png))) return false;
+    png_set_write_fn(png, &out, [](png_structp p, png_bytep data, size_t n) {
+        auto& to = *static_cast<std::vector<uint8_t>*>(png_get_io_ptr(p));
+        to.insert(to.end(), data, data + n);
+    }, [](png_structp) {});
+    png_set_IHDR(png, info, (png_uint_32)w, (png_uint_32)h, 8, alpha ? PNG_COLOR_TYPE_RGB_ALPHA : PNG_COLOR_TYPE_RGB,
+                 PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
+    png_set_benign_errors(png, 1); // a profile that libpng does not like is left out
+    if (profile.empty()) png_set_sRGB(png, info, PNG_sRGB_INTENT_PERCEPTUAL);
+    else png_set_iCCP(png, info, "ICC", PNG_COMPRESSION_TYPE_BASE, profile.data(), (png_uint_32)profile.size());
+    png_write_info(png, info);
+    if (!alpha) png_set_filler(png, 0, PNG_FILLER_AFTER); // the fourth byte is not written
+    for (int y = 0; y < h; ++y) png_write_row(png, px + (size_t)y * w * 4);
+    png_write_end(png, info);
+    return true;
+}
+
+bool EncodePng(const std::vector<uint8_t>& px, int w, int h, bool alpha, const color::Profile& profile, std::vector<uint8_t>& out) {
+    out.clear();
+    png_structp png = png_create_write_struct(PNG_LIBPNG_VER_STRING, nullptr, [](png_structp p, png_const_charp) { png_longjmp(p, 1); },
+                                              [](png_structp, png_const_charp) {});
+    png_infop info = png ? png_create_info_struct(png) : nullptr;
+    const bool ok = info && WritePng(png, info, px.data(), w, h, alpha, profile, out);
+    png_destroy_write_struct(&png, &info);
+    return ok;
+}
+
+// The profile goes in a chunk of its own, after a header (VP8X) that says that there is one
+void AddWebpProfile(std::vector<uint8_t>& webp, int w, int h, bool alpha, const color::Profile& profile) {
+    if (profile.empty() || webp.size() < 20 || memcmp(&webp[8], "WEBP", 4)) return;
+    auto put = [](std::vector<uint8_t>& v, uint32_t n, int bytes) { for (int i = 0; i < bytes; ++i) v.push_back((uint8_t)(n >> (8 * i))); };
+    std::vector<uint8_t> out(webp.begin(), webp.begin() + 12);
+    size_t rest = 12;
+    uint32_t flags = alpha ? 0x10 : 0;
+    if (!memcmp(&webp[12], "VP8X", 4)) { flags = webp[20]; rest = 30; }
+    out.insert(out.end(), { 'V', 'P', '8', 'X' });
+    put(out, 10, 4);
+    put(out, flags | 0x20, 4);
+    put(out, (uint32_t)w - 1, 3);
+    put(out, (uint32_t)h - 1, 3);
+    out.insert(out.end(), { 'I', 'C', 'C', 'P' });
+    put(out, (uint32_t)profile.size(), 4);
+    out.insert(out.end(), profile.begin(), profile.end());
+    if (profile.size() % 2) out.push_back(0);
+    out.insert(out.end(), webp.begin() + rest, webp.end());
+    const uint32_t size = (uint32_t)out.size() - 8;
+    for (int i = 0; i < 4; ++i) out[4 + (size_t)i] = (uint8_t)(size >> (8 * i));
+    webp.swap(out);
 }
 
 bool EncodeBmp(const std::vector<uint8_t>& px, int w, int h, bool alpha, std::vector<uint8_t>& out) {
@@ -204,7 +251,7 @@ bool EncodeBmp(const std::vector<uint8_t>& px, int w, int h, bool alpha, std::ve
     return true;
 }
 
-bool WriteTiff(const std::string& path, const std::vector<uint8_t>& px, int w, int h, bool alpha, std::string& err) {
+bool WriteTiff(const std::string& path, const std::vector<uint8_t>& px, int w, int h, bool alpha, const color::Profile& profile, std::string& err) {
     std::string tmp = path + ".pachiri_tmp";
     TIFF* t = TIFFOpen(tmp.c_str(), "w");
     if (!t) { err = "No se pudo escribir en esta carpeta"; return false; }
@@ -218,6 +265,7 @@ bool WriteTiff(const std::string& path, const std::vector<uint8_t>& px, int w, i
     TIFFSetField(t, TIFFTAG_COMPRESSION, COMPRESSION_ADOBE_DEFLATE);
     TIFFSetField(t, TIFFTAG_ROWSPERSTRIP, TIFFDefaultStripSize(t, 0));
     if (alpha) { uint16_t ex = EXTRASAMPLE_UNASSALPHA; TIFFSetField(t, TIFFTAG_EXTRASAMPLES, 1, &ex); }
+    if (!profile.empty()) TIFFSetField(t, TIFFTAG_ICCPROFILE, (uint32_t)profile.size(), profile.data());
     std::vector<uint8_t> row((size_t)w * spp);
     bool ok = true;
     for (int y = 0; y < h && ok; ++y) {
@@ -311,6 +359,7 @@ SaveResult SaveImageEdit(const SaveRequest& req) {
     std::vector<uint8_t> px;
     int w = 0, h = 0;
     bool alpha = false;
+    color::Profile profile;
 
     // RAW only turned, and seen through the camera's JPEG: the copy is that same JPEG, with nothing lost
     if (k == Kind::RawCopy && !req.hasCrop && !(req.pixels && req.pixels->developed)) {
@@ -325,12 +374,13 @@ SaveResult SaveImageEdit(const SaveRequest& req) {
         }
     }
 
-    if (!RenderPixels(req, px, w, h, alpha, res.error)) return res;
+    if (!RenderPixels(req, px, w, h, alpha, profile, res.error)) return res;
     std::vector<uint8_t> data;
     bool ok = false;
     switch (k) {
     case Kind::Jpeg: {
         ok = EncodeJpeg(px, w, h, data);
+        if (ok) AddProfile(data, profile);
         // Keep the camera metadata: copy the original EXIF block, with the orientation reset to normal
         std::vector<uint8_t> src;
         if (ok && ReadFileBytes(req.path, src)) {
@@ -351,19 +401,19 @@ SaveResult SaveImageEdit(const SaveRequest& req) {
         ok = EncodeJpeg(px, w, h, data);
         if (ok) data = pachiri_raw::WithExif(data.data(), data.size(), pachiri_raw::ExifBlock(*req.raw, w, h, 1));
         break;
-    case Kind::Png: case Kind::PngCopy: ok = EncodePng(px, w, h, alpha, data); break;
+    case Kind::Png: case Kind::PngCopy: ok = EncodePng(px, w, h, alpha, profile, data); break;
     case Kind::Bmp: ok = EncodeBmp(px, w, h, alpha, data); break;
     case Kind::Webp: {
         DecodedImage d = DecodeImage(req.path, 64, 64, true);
         uint8_t* out = nullptr;
         size_t n = d.losslessSource ? WebPEncodeLosslessRGBA(px.data(), w, h, w * 4, &out)
                                     : WebPEncodeRGBA(px.data(), w, h, w * 4, 92.0f, &out);
-        if (n) { data.assign(out, out + n); ok = true; }
+        if (n) { data.assign(out, out + n); AddWebpProfile(data, w, h, alpha, profile); ok = true; }
         WebPFree(out);
         break;
     }
     case Kind::Tiff:
-        if (!WriteTiff(target, px, w, h, alpha, res.error)) return res;
+        if (!WriteTiff(target, px, w, h, alpha, profile, res.error)) return res;
         res.ok = true;
         res.savedPath = target;
         return res;

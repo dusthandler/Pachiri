@@ -1,8 +1,9 @@
 #pragma once
 // Image decoding for the Linux version: JPEG (libjpeg-turbo), PNG, WebP (also animated), GIF (animated),
-// TIFF, HEIC/HEIF/AVIF (libheif), BMP, ICO and camera RAW files (LibRaw). Output: premultiplied RGBA, EXIF orientation
-// applied.
+// TIFF, HEIC/HEIF/AVIF (libheif), BMP, ICO and camera RAW files (LibRaw). Output: premultiplied RGBA in sRGB, EXIF
+// orientation applied.
 
+#include "color.h"
 #include "../../shared/raw_files.h"
 
 #include <atomic>
@@ -27,6 +28,9 @@ struct DecodedImage {
     bool losslessSource = true;  // false for JPEG and lossy WebP
     int orientation = 1;         // EXIF orientation that was applied
     std::string format;          // "JPEG", "PNG", "WebP", "GIF", "TIFF", "HEIC", "AVIF", "BMP", "ICO", "RAW"
+    bool managed = false;        // the file said what its colors are, and they have been believed
+    color::Profile profile;      // of these pixels, when it was asked to leave their colors as they are in the file
+    bool straight = false;       // not multiplied by their alpha (DecodeToSave)
     std::string error;           // empty on success
 
     // RAW files
@@ -42,9 +46,13 @@ struct DecodedImage {
 // develop: a RAW at full size is made from the sensor's data although the JPEG inside is as big. `cancel` stops it.
 DecodedImage DecodeImage(const std::string& path, int maxW = 0, int maxH = 0, bool firstFrameOnly = false,
                          bool develop = false, const std::atomic<bool>* cancel = nullptr);
+// Whole, first frame, not multiplied by its alpha and with the colors as they are in the file, to save it again without
+// losing anything: `profile` says what those colors mean. (If the copy cannot have them, as with CMYK, they are converted.)
+DecodedImage DecodeToSave(const std::string& path);
 
 // JPEG in memory. orientation 0: the one its EXIF data says
-bool DecodeJpeg(const uint8_t* data, size_t size, int maxW, int maxH, int orientation, DecodedImage& out);
+bool DecodeJpeg(const uint8_t* data, size_t size, int maxW, int maxH, int orientation, DecodedImage& out,
+                bool keepColors = false);
 
 // Box-filter downscale of premultiplied RGBA so it fits in maxW x maxH (keeps aspect ratio).
 void Downscale(const std::vector<uint8_t>& src, int w, int h, int maxW, int maxH,

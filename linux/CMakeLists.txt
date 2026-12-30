@@ -16,16 +16,18 @@ pkg_check_modules(DEPS REQUIRED IMPORTED_TARGET
 pkg_check_modules(VIDEO REQUIRED mpv libavformat libavcodec libswscale libavutil)
 # LibRaw: headers only too. It is loaded with the first RAW photo
 pkg_check_modules(RAW REQUIRED libraw_r>=0.21)
+# lcms2: the same, with the first photo whose colors are not sRGB
+pkg_check_modules(COLOR REQUIRED lcms2)
 # giflib does not ship a pkg-config file on most distributions
 find_path(GIF_INCLUDE_DIR gif_lib.h REQUIRED)
 find_library(GIF_LIBRARY gif REQUIRED)
 
 set(SOURCES
-  src/app.cpp src/render.cpp src/image_decode.cpp src/raw_decode.cpp src/platform.cpp src/details.cpp
+  src/app.cpp src/render.cpp src/image_decode.cpp src/color.cpp src/raw_decode.cpp src/platform.cpp src/details.cpp
   src/thumbs.cpp src/video.cpp src/edit.cpp src/dynload.cpp)
 
 add_executable(pachiri ${SOURCES})
-target_include_directories(pachiri PRIVATE src third_party/stb ${GIF_INCLUDE_DIR} ${VIDEO_INCLUDE_DIRS} ${RAW_INCLUDE_DIRS})
+target_include_directories(pachiri PRIVATE src third_party/stb ${GIF_INCLUDE_DIR} ${VIDEO_INCLUDE_DIRS} ${RAW_INCLUDE_DIRS} ${COLOR_INCLUDE_DIRS})
 target_link_libraries(pachiri PRIVATE PkgConfig::DEPS ${GIF_LIBRARY} Threads::Threads ${CMAKE_DL_LIBS})
 target_compile_options(pachiri PRIVATE -Wall -Wno-unused-function -Wno-missing-field-initializers)
 

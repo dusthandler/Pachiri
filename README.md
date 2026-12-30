@@ -25,7 +25,8 @@ fotos van igual de rápidas que si el vídeo no existiera.
   JPG le faltan píxeles. El archivo RAW nunca se toca: lo que giras o recortas se guarda aparte, en un JPG.
 - Si tu cámara guarda RAW y JPG de cada foto, salen los dos para que puedas compararlos, y un botón los junta para que
   cada foto salga una sola vez.
-- Respeta la orientación EXIF y el perfil de color de la foto.
+- Respeta la orientación EXIF y los colores de cada foto, también los que no son los normales de una pantalla (sRGB): el
+  Display P3 de los iPhone y de muchos Android, el Adobe RGB de las cámaras…
 - Zoom suave, 1:1 real, pantalla completa, tira de miniaturas y panel de información (tamaño, cámara, EXIF…).
 - Girar, voltear y recortar. Los giros de JPEG se guardan **sin pérdida** cuando es posible.
 - Copiar al portapapeles y enviar a la Papelera.
@@ -122,19 +123,20 @@ versiones y comprueba su huella SHA-256:
 ### Linux
 
 Requisitos: CMake, Ninja, un compilador de C++20 y las bibliotecas de desarrollo de SDL3, FreeType, libpng,
-libjpeg-turbo, libwebp, giflib, libtiff, libheif, libexif, LibRaw, libmpv y FFmpeg. En Ubuntu 24.04 (SDL3 hay que
+libjpeg-turbo, libwebp, giflib, libtiff, libheif, libexif, lcms2, LibRaw, libmpv y FFmpeg. En Ubuntu 24.04 (SDL3 hay que
 compilarlo aparte si tu distribución no lo trae):
 
 ```sh
 sudo apt install cmake ninja-build g++ libfreetype-dev libpng-dev libturbojpeg0-dev libwebp-dev libgif-dev \
-    libtiff-dev libheif-dev libheif-plugin-libde265 libheif-plugin-dav1d libexif-dev libraw-dev libmpv-dev \
-    libavformat-dev libavcodec-dev libswscale-dev libavutil-dev
+    libtiff-dev libheif-dev libheif-plugin-libde265 libheif-plugin-dav1d libexif-dev liblcms2-dev libraw-dev \
+    libmpv-dev libavformat-dev libavcodec-dev libswscale-dev libavutil-dev
 cd linux
 cmake -B build -G Ninja && cmake --build build
 ./build/pachiri foto.jpg
 ```
 
-libmpv, FFmpeg y LibRaw se cargan solo cuando hacen falta (el primer vídeo o el primer RAW), como en Windows.
+libmpv, FFmpeg, LibRaw y lcms2 se cargan solo cuando hacen falta (el primer vídeo, el primer RAW, la primera foto en
+CMYK), como en Windows.
 
 `linux/packaging/build-portable.sh` prepara la carpeta portable de las descargas. Usa un FFmpeg y un libmpv
 compilados solo con lo que un reproductor necesita (decodificadores, sin codificadores ni extras), con

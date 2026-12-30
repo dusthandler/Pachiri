@@ -78,7 +78,8 @@ está en `lib/PAQUETES.txt` dentro de la descarga.
 | SDL 3.4 | Ventana, teclado, ratón, diálogos | Compilada de https://github.com/libsdl-org/SDL (`release-3.4.22`) | Zlib |
 | FFmpeg 7.1.1 | Demuxers y decodificadores de vídeo y audio | Compilada de https://github.com/FFmpeg/FFmpeg (`n7.1.1`) con `linux/packaging/build-deps.sh`: solo decodificadores, sin codificadores ni red | GPL-3.0-or-later (esta compilación) |
 | libmpv 0.40.0 | Reproductor | Compilada de https://github.com/mpv-player/mpv (`v0.40.0`) con el mismo script | GPL-2.0-or-later (compilada en modo GPL) |
-| libplacebo, libass, dav1d, libva, uchardet, lcms2, libpulse, libvulkan… | Renderizado, subtítulos, AV1, decodificación por GPU, sonido | Paquetes de Ubuntu 24.04 | LGPL-2.1+, ISC, BSD-2, MIT, MPL-1.1/GPL/LGPL, MIT, LGPL-2.1+, Apache-2.0 |
+| lcms2 (Little CMS) | Colores de las fotos en CMYK o con perfiles poco habituales; también la usa libplacebo | Paquete de Ubuntu 24.04 | MIT |
+| libplacebo, libass, dav1d, libva, uchardet, libpulse, libvulkan… | Renderizado, subtítulos, AV1, decodificación por GPU, sonido | Paquetes de Ubuntu 24.04 | LGPL-2.1+, ISC, BSD-2, MIT, MPL-1.1/GPL/LGPL, LGPL-2.1+, Apache-2.0 |
 | libjpeg-turbo, libpng, libwebp, giflib, libtiff, libheif, libde265, libexif | Fotos | Paquetes de Ubuntu 24.04 | IJG/BSD-3, libpng, BSD-3, MIT, libtiff, LGPL-3.0+, LGPL-3.0+, LGPL-2.1+ |
 | LibRaw 0.22.3 | Fotos RAW | Compilada de https://github.com/LibRaw/LibRaw (`0.22.3`) con el mismo script | LGPL-2.1 o CDDL-1.0; aquí, LGPL-2.1 (`lib/LibRaw-LICENSE.txt`) |
 | libgomp | Reparte el revelado de los RAW entre los núcleos | Paquete de Ubuntu 24.04 (GCC) | GPL-3.0+ con la excepción de GCC |

@@ -19,6 +19,7 @@ bool DecodeLook(const uint8_t* data, size_t size, int side, raw::Look& out) {
     out.w = d.width;
     out.h = d.height;
     out.px = std::move(d.frames[0].rgba);
+    out.srgb = d.managed;
     return true;
 }
 
@@ -26,7 +27,7 @@ bool DecodeLook(const uint8_t* data, size_t size, int side, raw::Look& out) {
 bool ShowPreview(raw::Photo& photo, int w, int h, DecodedImage& out) {
     raw::Photo::Preview p;
     if (!photo.GetPreview(w, h, p) || !DecodeJpeg(p.data, p.size, w, h, p.orientation, out)) return false;
-    if (p.adobeRgb) raw::AdobeToSrgb(out.frames[0].rgba.data(), out.width, out.height, false);
+    if (p.adobeRgb && !out.managed) raw::AdobeToSrgb(out.frames[0].rgba.data(), out.width, out.height, false);
     return true;
 }
 

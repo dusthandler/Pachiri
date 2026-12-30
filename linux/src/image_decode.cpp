@@ -1,4 +1,5 @@
 #include "image_decode.h"
+#include "../../shared/pixels.h"
 
 #include <turbojpeg.h>
 #include <png.h>
@@ -18,6 +19,8 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <new>
+#include <stdexcept>
 
 namespace {
 
@@ -36,9 +39,58 @@ void Premultiply(std::vector<uint8_t>& px) {
     }
 }
 
+void Unpremultiply(std::vector<uint8_t>& px) {
+    for (size_t i = 0; i + 3 < px.size(); i += 4) {
+        const unsigned a = px[i + 3];
+        if (a == 0 || a == 255) continue;
+        for (int k = 0; k < 3; ++k) px[i + k] = (uint8_t)std::min(255u, (px[i + k] * 255u + a / 2) / a);
+    }
+}
+
 bool AnyAlpha(const std::vector<uint8_t>& px) {
     for (size_t i = 3; i < px.size(); i += 4) if (px[i] != 255) return true;
     return false;
+}
+
+// What the pixels of a file are, whatever its profile says
+enum class Kind { Color, Gray, Cmyk };
+
+// The colors of the file to sRGB, or left as they are, with their profile noted, if they are going to be saved again.
+// `multiplied`: the pixels already are multiplied by their alpha.
+void Manage(color::Profile profile, Kind kind, bool keep, std::vector<uint8_t>& px, int w, int h, DecodedImage& out, bool multiplied = false) {
+    const color::Space space = color::SpaceOf(profile);
+    if (space == color::Space::Unknown) return;
+    const bool cmyk = !memcmp(&profile[16], "CMYK", 4), gray = !memcmp(&profile[16], "GRAY", 4);
+    if (cmyk != (kind == Kind::Cmyk) || (gray && kind != Kind::Gray)) return; // a profile that belongs to another photo
+    if (keep && !cmyk && !gray) { out.profile = std::move(profile); return; }
+    if (space == color::Space::Srgb) { out.managed = true; return; }
+    if (multiplied) Unpremultiply(px);
+    out.managed = color::ToSrgb(profile, px.data(), w, h);
+    if (multiplied) Premultiply(px);
+}
+
+// The profile of a JPEG, that can come in several pieces
+color::Profile JpegProfile(const uint8_t* d, size_t n) {
+    std::vector<std::pair<const uint8_t*, size_t>> parts;
+    for (size_t p = 2; p + 4 <= n && d[p] == 0xFF;) {
+        const uint8_t m = d[p + 1];
+        if (m == 0xFF) { ++p; continue; }
+        if (m == 0xDA || m == 0xD9) break;
+        const size_t len = ((size_t)d[p + 2] << 8) | d[p + 3];
+        if (len < 2 || p + 2 + len > n) break;
+        if (m == 0xE2 && len > 16 && !memcmp(d + p + 4, "ICC_PROFILE\0", 12)) {
+            const size_t number = d[p + 16], count = d[p + 17];
+            if (parts.size() < count) parts.resize(count);
+            if (number >= 1 && number <= parts.size()) parts[number - 1] = { d + p + 18, len - 16 };
+        }
+        p += 2 + len;
+    }
+    color::Profile out;
+    for (const auto& [data, size] : parts) {
+        if (!data) return {};
+        out.insert(out.end(), data, data + size);
+    }
+    return out;
 }
 
 // ---- EXIF orientation from a JPEG (APP1 "Exif" -> TIFF -> IFD0 tag 0x0112)
@@ -104,7 +156,7 @@ void ApplyOrientation(std::vector<uint8_t>& px, int& w, int& h, int o) {
 
 } // namespace
 
-bool DecodeJpeg(const uint8_t* data, size_t size, int maxW, int maxH, int orientation, DecodedImage& out) {
+bool DecodeJpeg(const uint8_t* data, size_t size, int maxW, int maxH, int orientation, DecodedImage& out, bool keepColors) {
     tjhandle tj = tjInitDecompress();
     if (!tj) { out.error = "No se pudo iniciar el decodificador JPEG"; return false; }
     int w = 0, h = 0, subsamp = 0, cs = 0;
@@ -131,22 +183,25 @@ bool DecodeJpeg(const uint8_t* data, size_t size, int maxW, int maxH, int orient
     }
     std::vector<uint8_t> px((size_t)sw * sh * 4);
     bool cmyk = (cs == TJCS_CMYK || cs == TJCS_YCCK);
-    int rc;
-    if (cmyk) {
-        std::vector<uint8_t> k((size_t)sw * sh * 4);
-        rc = tjDecompress2(tj, data, (unsigned long)size, k.data(), sw, 0, sh, TJPF_CMYK, 0);
-        // Adobe CMYK JPEGs store inverted values
-        for (size_t i = 0; i < (size_t)sw * sh; ++i) {
-            unsigned c = k[i * 4], m = k[i * 4 + 1], y = k[i * 4 + 2], kk = k[i * 4 + 3];
-            px[i * 4] = (uint8_t)(c * kk / 255); px[i * 4 + 1] = (uint8_t)(m * kk / 255);
-            px[i * 4 + 2] = (uint8_t)(y * kk / 255); px[i * 4 + 3] = 255;
-        }
-    } else {
-        rc = tjDecompress2(tj, data, (unsigned long)size, px.data(), sw, 0, sh, TJPF_RGBA, 0);
-    }
+    int rc = tjDecompress2(tj, data, (unsigned long)size, px.data(), sw, 0, sh, cmyk ? TJPF_CMYK : TJPF_RGBA, 0);
     bool warnOnly = rc != 0 && tjGetErrorCode(tj) == TJERR_WARNING; // truncated files still show what is there
     tjDestroy(tj);
     if (rc != 0 && !warnOnly) { out.error = "El archivo JPEG está dañado"; return false; }
+
+    color::Profile profile = JpegProfile(data, size);
+    if (!profile.empty()) {
+        Manage(std::move(profile), cmyk ? Kind::Cmyk : cs == TJCS_GRAY ? Kind::Gray : Kind::Color, keepColors, px, sw, sh, out);
+    } else if (!cmyk && !keepColors && pachiri::ExifSaysAdobeRgb(data, size)) {
+        pachiri::AdobeToSrgb(px.data(), sw, sh, false);
+        out.managed = true;
+    }
+    if (cmyk && !out.managed) { // more or less: ink over ink. Adobe's store the values upside down
+        for (size_t i = 0; i < px.size(); i += 4) {
+            const unsigned k = px[i + 3];
+            for (int c = 0; c < 3; ++c) px[i + c] = (uint8_t)(px[i + c] * k / 255);
+            px[i + 3] = 255;
+        }
+    }
     ApplyOrientation(px, sw, sh, orient);
     out.width = sw; out.height = sh;
     out.fullWidth = fullW; out.fullHeight = fullH;
@@ -160,41 +215,106 @@ bool DecodeJpeg(const uint8_t* data, size_t size, int maxW, int maxH, int orient
 
 namespace {
 
-bool DecodePng(const std::vector<uint8_t>& data, DecodedImage& out) {
-    png_image img{};
-    img.version = PNG_IMAGE_VERSION;
-    if (!png_image_begin_read_from_memory(&img, data.data(), data.size())) {
-        out.error = "El archivo PNG está dañado";
-        return false;
+struct PngJob {
+    explicit PngJob(const std::vector<uint8_t>& d) : data(d) {}
+    ~PngJob() { png_destroy_read_struct(&png, &info, nullptr); }
+    const std::vector<uint8_t>& data;
+    size_t at = 0;
+    png_structp png = nullptr;
+    png_infop info = nullptr;
+    int w = 0, h = 0;
+    bool gray = false, alpha = false;
+    std::vector<uint8_t> px;
+    std::vector<png_bytep> rows;
+    color::Profile profile;
+};
+
+// Apart from the rest because libpng leaves with a jump when something fails: nothing that has to be destroyed can be
+// here, it is all in the job
+bool ReadPng(PngJob& j) {
+    if (setjmp(png_jmpbuf(j.png))) return false;
+    png_set_read_fn(j.png, &j, [](png_structp p, png_bytep to, size_t n) {
+        PngJob& job = *static_cast<PngJob*>(png_get_io_ptr(p));
+        if (n > job.data.size() - job.at) png_error(p, "cut");
+        memcpy(to, job.data.data() + job.at, n);
+        job.at += n;
+    });
+    png_set_benign_errors(j.png, 1);
+    png_set_option(j.png, PNG_SKIP_sRGB_CHECK_PROFILE, PNG_OPTION_ON);
+    png_read_info(j.png, j.info);
+    j.w = (int)png_get_image_width(j.png, j.info);
+    j.h = (int)png_get_image_height(j.png, j.info);
+    if ((uint64_t)j.w * j.h > 400000000ull) return false;
+    const int type = png_get_color_type(j.png, j.info);
+    j.gray = !(type & PNG_COLOR_MASK_COLOR);
+    j.alpha = (type & PNG_COLOR_MASK_ALPHA) || png_get_valid(j.png, j.info, PNG_INFO_tRNS);
+
+    // What its colors are, in order of preference: a profile, "sRGB", or a gamma with or without the primary colors
+    char* name = nullptr;
+    int method = 0;
+    png_bytep icc = nullptr;
+    png_uint_32 iccSize = 0;
+    double gamma = 0;
+    color::Chromaticities c{};
+    double* xy = c.xy;
+    if (png_get_iCCP(j.png, j.info, &name, &method, &icc, &iccSize)) j.profile.assign(icc, icc + iccSize);
+    else if (!png_get_valid(j.png, j.info, PNG_INFO_sRGB) && png_get_gAMA(j.png, j.info, &gamma) && gamma > 0) {
+        const bool primaries = png_get_cHRM(j.png, j.info, xy, xy + 1, xy + 2, xy + 3, xy + 4, xy + 5, xy + 6, xy + 7) != 0;
+        j.profile = color::FromGamma(1 / gamma, primaries ? &c : nullptr);
     }
-    bool alpha = (img.format & PNG_FORMAT_FLAG_ALPHA) != 0 || (img.flags & PNG_IMAGE_FLAG_COLORSPACE_NOT_sRGB) != 0;
-    img.format = PNG_FORMAT_RGBA;
-    std::vector<uint8_t> px(PNG_IMAGE_SIZE(img));
-    if (!png_image_finish_read(&img, nullptr, px.data(), 0, nullptr)) {
-        out.error = "El archivo PNG está dañado";
-        png_image_free(&img);
-        return false;
-    }
-    out.width = out.fullWidth = (int)img.width;
-    out.height = out.fullHeight = (int)img.height;
-    out.hasAlpha = alpha && AnyAlpha(px);
-    if (out.hasAlpha) Premultiply(px);
-    out.format = "PNG";
-    out.frames.push_back({ std::move(px), 0 });
+
+    png_set_expand(j.png); // palettes, less than 8 bits and a transparent color
+    png_set_scale_16(j.png);
+    if (j.gray) png_set_gray_to_rgb(j.png);
+    if (!j.alpha) png_set_add_alpha(j.png, 0xFF, PNG_FILLER_AFTER);
+    png_set_interlace_handling(j.png);
+    png_read_update_info(j.png, j.info);
+    if (png_get_rowbytes(j.png, j.info) != (size_t)j.w * 4) return false;
+    j.px.resize((size_t)j.w * j.h * 4);
+    j.rows.resize((size_t)j.h);
+    for (int y = 0; y < j.h; ++y) j.rows[(size_t)y] = &j.px[(size_t)y * j.w * 4];
+    png_read_image(j.png, j.rows.data());
     return true;
 }
 
-bool DecodeWebp(const std::vector<uint8_t>& data, bool firstOnly, DecodedImage& out) {
+bool DecodePng(const std::vector<uint8_t>& data, bool keepColors, DecodedImage& out) {
+    PngJob j(data);
+    j.png = png_create_read_struct(PNG_LIBPNG_VER_STRING, nullptr, [](png_structp p, png_const_charp) { png_longjmp(p, 1); },
+                                   [](png_structp, png_const_charp) {});
+    j.info = j.png ? png_create_info_struct(j.png) : nullptr;
+    if (!j.info || !ReadPng(j)) { out.error = "El archivo PNG está dañado"; return false; }
+    Manage(std::move(j.profile), j.gray ? Kind::Gray : Kind::Color, keepColors, j.px, j.w, j.h, out);
+    out.width = out.fullWidth = j.w;
+    out.height = out.fullHeight = j.h;
+    out.hasAlpha = j.alpha && AnyAlpha(j.px);
+    out.straight = keepColors;
+    if (out.hasAlpha && !out.straight) Premultiply(j.px);
+    out.format = "PNG";
+    out.frames.push_back({ std::move(j.px), 0 });
+    return true;
+}
+
+bool DecodeWebp(const std::vector<uint8_t>& data, bool firstOnly, bool keepColors, DecodedImage& out) {
     WebPBitstreamFeatures feat{};
     if (WebPGetFeatures(data.data(), data.size(), &feat) != VP8_STATUS_OK) {
         out.error = "El archivo WebP está dañado";
         return false;
     }
+    WebPData wd{ data.data(), data.size() };
+    color::Profile profile;
+    if (data.size() > 30 && !memcmp(data.data() + 12, "VP8X", 4) && (data[20] & ICCP_FLAG)) {
+        WebPDemuxer* dmx = WebPDemux(&wd);
+        WebPChunkIterator it{};
+        if (dmx && WebPDemuxGetChunk(dmx, "ICCP", 1, &it)) profile.assign(it.chunk.bytes, it.chunk.bytes + it.chunk.size);
+        WebPDemuxReleaseChunkIterator(&it);
+        WebPDemuxDelete(dmx);
+    }
+    const bool convert = !keepColors && color::SpaceOf(profile) == color::Space::Rgb;
     WebPAnimDecoderOptions opt;
     WebPAnimDecoderOptionsInit(&opt);
-    opt.color_mode = MODE_rgbA; // premultiplied
+    out.straight = keepColors;
+    opt.color_mode = convert || out.straight ? MODE_RGBA : MODE_rgbA; // the second one, multiplied by its alpha
     opt.use_threads = 1;
-    WebPData wd{ data.data(), data.size() };
     WebPAnimDecoder* dec = WebPAnimDecoderNew(&wd, &opt);
     if (!dec) { out.error = "El archivo WebP está dañado"; return false; }
     WebPAnimInfo info{};
@@ -208,6 +328,8 @@ bool DecodeWebp(const std::vector<uint8_t>& data, bool firstOnly, DecodedImage& 
         f.rgba.assign(buf, buf + (size_t)info.canvas_width * info.canvas_height * 4);
         f.delayMs = std::max(20, ts - prevTs);
         prevTs = ts;
+        if (!profile.empty()) Manage(profile, Kind::Color, keepColors, f.rgba, (int)info.canvas_width, (int)info.canvas_height, out);
+        if (convert && feat.has_alpha) Premultiply(f.rgba);
         out.frames.push_back(std::move(f));
         if (firstOnly) break;
     }
@@ -283,7 +405,7 @@ bool DecodeGif(const std::string& path, bool firstOnly, DecodedImage& out) {
     return true;
 }
 
-bool DecodeTiff(const std::string& path, DecodedImage& out) {
+bool DecodeTiff(const std::string& path, bool keepColors, DecodedImage& out) {
     TIFFSetWarningHandler(nullptr);
     TIFFSetErrorHandler(nullptr);
     TIFF* tif = TIFFOpen(path.c_str(), "r");
@@ -303,17 +425,54 @@ bool DecodeTiff(const std::string& path, DecodedImage& out) {
     uint16_t extra = 0;
     uint16_t* extraTypes = nullptr;
     TIFFGetField(tif, TIFFTAG_EXTRASAMPLES, &extra, &extraTypes);
+    if (ok && extra > 0 && extraTypes && extraTypes[0] == EXTRASAMPLE_UNSPECIFIED) {
+        // Not said what it is: the transparency, or something else (Photoshop keeps the selections like this). If there is
+        // more color than what it lets through, it is something else
+        bool transparency = true;
+        for (size_t i = 0; i < px.size() && transparency; i += 4) transparency = std::max({ px[i], px[i + 1], px[i + 2] }) <= px[i + 3];
+        if (!transparency) for (size_t i = 3; i < px.size(); i += 4) px[i] = 255;
+    }
+    uint16_t photometric = PHOTOMETRIC_RGB;
+    uint32_t iccSize = 0;
+    void* icc = nullptr;
+    color::Profile profile;
+    TIFFGetField(tif, TIFFTAG_PHOTOMETRIC, &photometric);
+    const bool gray = photometric == PHOTOMETRIC_MINISBLACK || photometric == PHOTOMETRIC_MINISWHITE;
+    // CMYK, Lab... have already been converted, more or less, by libtiff
+    if ((gray || photometric == PHOTOMETRIC_RGB || photometric == PHOTOMETRIC_PALETTE || photometric == PHOTOMETRIC_YCBCR) &&
+        TIFFGetField(tif, TIFFTAG_ICCPROFILE, &iccSize, &icc) && icc)
+        profile.assign(static_cast<const uint8_t*>(icc), static_cast<const uint8_t*>(icc) + iccSize);
     TIFFClose(tif);
     if (!ok) { out.error = "Este TIFF usa un formato que no se puede leer"; return false; }
     out.width = out.fullWidth = (int)w;
     out.height = out.fullHeight = (int)h;
     out.hasAlpha = extra > 0 && AnyAlpha(px);
+    Manage(std::move(profile), gray ? Kind::Gray : Kind::Color, keepColors, px, (int)w, (int)h, out, out.hasAlpha);
     out.format = "TIFF";
     out.frames.push_back({ std::move(px), 0 });
     return true;
 }
 
-bool DecodeHeif(const std::string& path, int maxW, int maxH, DecodedImage& out) {
+color::Profile HeifProfile(const heif_image_handle* h) {
+    switch (heif_image_handle_get_color_profile_type(h)) {
+    case heif_color_profile_type_rICC:
+    case heif_color_profile_type_prof: {
+        color::Profile p(heif_image_handle_get_raw_color_profile_size(h));
+        if (p.empty() || heif_image_handle_get_raw_color_profile(h, p.data()).code != heif_error_Ok) return {};
+        return p;
+    }
+    case heif_color_profile_type_nclx: {
+        heif_color_profile_nclx* n = nullptr;
+        if (heif_image_handle_get_nclx_color_profile(h, &n).code != heif_error_Ok || !n) return {};
+        color::Profile p = color::FromCicp(n->color_primaries, n->transfer_characteristics);
+        heif_nclx_color_profile_free(n);
+        return p;
+    }
+    default: return {};
+    }
+}
+
+bool DecodeHeif(const std::string& path, int maxW, int maxH, bool keepColors, DecodedImage& out) {
     std::string ext = LowerExt(path);
     out.format = (ext == ".avif") ? "AVIF" : "HEIC";
     heif_context* ctx = heif_context_alloc();
@@ -353,14 +512,17 @@ bool DecodeHeif(const std::string& path, int maxW, int maxH, DecodedImage& out) 
     std::vector<uint8_t> px((size_t)w * h * 4);
     for (int y = 0; y < h; ++y) memcpy(&px[(size_t)y * w * 4], p + (size_t)y * stride, (size_t)w * 4);
     heif_image_release(img);
+    color::Profile profile = HeifProfile(handle);
     if (thumb) heif_image_handle_release(thumb);
     heif_image_handle_release(handle);
     heif_context_free(ctx);
+    Manage(std::move(profile), Kind::Color, keepColors, px, w, h, out);
     out.width = w; out.height = h;
     out.fullWidth = fullW; out.fullHeight = fullH;
     out.scaled = (w != fullW || h != fullH);
     out.hasAlpha = alpha && AnyAlpha(px);
-    if (out.hasAlpha) Premultiply(px);
+    out.straight = keepColors;
+    if (out.hasAlpha && !out.straight) Premultiply(px);
     out.losslessSource = false;
     out.frames.push_back({ std::move(px), 0 });
     return true;
@@ -404,7 +566,7 @@ bool DecodeIco(const std::vector<uint8_t>& d, DecodedImage& out) {
     const uint8_t* img = d.data() + off;
     if (size >= 8 && !memcmp(img, "\x89PNG", 4)) {
         std::vector<uint8_t> png(img, img + size);
-        bool ok = DecodePng(png, out);
+        bool ok = DecodePng(png, false, out);
         out.format = "ICO";
         return ok;
     }
@@ -479,31 +641,55 @@ bool ReadFileBytes(const std::string& path, std::vector<uint8_t>& out) {
     return (bool)f || f.eof();
 }
 
-DecodedImage DecodeImage(const std::string& path, int maxW, int maxH, bool firstFrameOnly, bool develop, const std::atomic<bool>* cancel) {
+namespace {
+
+DecodedImage Decode(const std::string& path, int maxW, int maxH, bool firstFrameOnly, bool develop, const std::atomic<bool>* cancel, bool keepColors) {
     DecodedImage out;
     std::string ext = LowerExt(path);
     if (pachiri_raw::IsRaw(path)) { DecodeRaw(path, maxW, maxH, develop, cancel, out); return out; }
-    if (ext == ".heic" || ext == ".heif" || ext == ".avif") { DecodeHeif(path, maxW, maxH, out); return out; }
-    if (ext == ".tif" || ext == ".tiff") { DecodeTiff(path, out); return out; }
+    if (ext == ".heic" || ext == ".heif" || ext == ".avif") { DecodeHeif(path, maxW, maxH, keepColors, out); return out; }
+    if (ext == ".tif" || ext == ".tiff") { DecodeTiff(path, keepColors, out); return out; }
     if (ext == ".gif") { DecodeGif(path, firstFrameOnly, out); return out; }
 
     std::vector<uint8_t> data;
     if (!ReadFileBytes(path, data)) { out.error = "No se pudo leer el archivo"; return out; }
     if (data.empty()) { out.error = "El archivo está vacío"; return out; }
     // Trust the content over the extension (a .jpg that is really a PNG still opens)
-    if (data.size() > 3 && data[0] == 0xFF && data[1] == 0xD8) DecodeJpeg(data.data(), data.size(), maxW, maxH, 0, out);
-    else if (data.size() > 8 && !memcmp(data.data(), "\x89PNG", 4)) DecodePng(data, out);
-    else if (data.size() > 12 && !memcmp(data.data(), "RIFF", 4) && !memcmp(data.data() + 8, "WEBP", 4)) DecodeWebp(data, firstFrameOnly, out);
+    if (data.size() > 3 && data[0] == 0xFF && data[1] == 0xD8) DecodeJpeg(data.data(), data.size(), maxW, maxH, 0, out, keepColors);
+    else if (data.size() > 8 && !memcmp(data.data(), "\x89PNG", 4)) DecodePng(data, keepColors, out);
+    else if (data.size() > 12 && !memcmp(data.data(), "RIFF", 4) && !memcmp(data.data() + 8, "WEBP", 4)) DecodeWebp(data, firstFrameOnly, keepColors, out);
     else if (data.size() > 6 && !memcmp(data.data(), "GIF8", 4)) DecodeGif(path, firstFrameOnly, out);
     else if (data.size() > 2 && data[0] == 'B' && data[1] == 'M') {
         if (!DecodeBmpBytes(data.data(), data.size(), out)) out.error = "El archivo BMP está dañado o no es compatible";
         out.format = "BMP";
     }
     else if (ext == ".ico") DecodeIco(data, out);
-    else if (data.size() > 4 && (!memcmp(data.data(), "II*\0", 4) || !memcmp(data.data(), "MM\0*", 4))) DecodeTiff(path, out);
-    else if (data.size() > 12 && !memcmp(data.data() + 4, "ftyp", 4)) DecodeHeif(path, maxW, maxH, out);
+    else if (data.size() > 4 && (!memcmp(data.data(), "II*\0", 4) || !memcmp(data.data(), "MM\0*", 4))) DecodeTiff(path, keepColors, out);
+    else if (data.size() > 12 && !memcmp(data.data() + 4, "ftyp", 4)) DecodeHeif(path, maxW, maxH, keepColors, out);
     else out.error = "Formato de imagen no reconocido";
     return out;
+}
+
+DecodedImage DecodeSafely(const std::string& path, int maxW, int maxH, bool firstFrameOnly, bool develop, const std::atomic<bool>* cancel, bool keepColors) {
+    try { return Decode(path, maxW, maxH, firstFrameOnly, develop, cancel, keepColors); }
+    catch (const std::bad_alloc&) {}
+    catch (const std::length_error&) {}
+    DecodedImage out;
+    out.error = "No hay memoria libre suficiente para esta imagen";
+    return out;
+}
+
+} // namespace
+
+DecodedImage DecodeImage(const std::string& path, int maxW, int maxH, bool firstFrameOnly, bool develop, const std::atomic<bool>* cancel) {
+    return DecodeSafely(path, maxW, maxH, firstFrameOnly, develop, cancel, false);
+}
+
+DecodedImage DecodeToSave(const std::string& path) {
+    DecodedImage d = DecodeSafely(path, 0, 0, true, false, nullptr, true);
+    if (d.hasAlpha && !d.straight) for (ImageFrame& f : d.frames) Unpremultiply(f.rgba);
+    d.straight = true;
+    return d;
 }
 
 void Downscale(const std::vector<uint8_t>& src, int w, int h, int maxW, int maxH,

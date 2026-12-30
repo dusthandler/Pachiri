@@ -2,8 +2,8 @@
 # Builds the portable Linux download: a Pachiri/ folder with the program and every library it needs, packed as
 # Pachiri-<version>-linux-x86_64.tar.gz. Unpack and open "pachiri": it works from there, and it can install itself.
 #
-# The video libraries (libmpv, FFmpeg) and LibRaw go in the folder too, but Pachiri loads them only when a video or a RAW
-# photo is opened.
+# The video libraries (libmpv, FFmpeg), LibRaw and lcms2 go in the folder too, but Pachiri loads them only when a video, a
+# RAW photo or one with unusual colors is opened.
 # Built on Ubuntu 24.04: runs on distributions from 2024 on (glibc 2.39 or newer).
 #
 # Needs: the build dependencies from the README, patchelf, SDL3 (PKG_CONFIG_PATH pointing at it if it is not in
@@ -43,7 +43,8 @@ for entry in "libmpv.so.$MPV_MAJOR:mpv" \
           "libavcodec.so.$(inc libavcodec/version_major.h libavcodec LIBAVCODEC_VERSION_MAJOR):libavcodec" \
           "libswscale.so.$(inc libswscale/version_major.h libswscale LIBSWSCALE_VERSION_MAJOR):libswscale" \
           "libavutil.so.$(inc libavutil/version.h libavutil LIBAVUTIL_VERSION_MAJOR):libavutil" \
-"libraw_r.so.$(inc libraw/libraw_version.h libraw_r LIBRAW_SHLIB_CURRENT):libraw_r" \
+          "libraw_r.so.$(inc libraw/libraw_version.h libraw_r LIBRAW_SHLIB_CURRENT):libraw_r" \
+          "liblcms2.so.2:lcms2" \
           "libvulkan.so.1:vulkan" "libva.so.2:libva" "libva-drm.so.2:libva-drm"; do
     so="${entry%%:*}"
     p="$(libpath "$so" "${entry##*:}")"
