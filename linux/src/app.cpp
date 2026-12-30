@@ -290,6 +290,8 @@ private:
     void DrawErrorState();
     void DrawImageCanvas();
     void DrawCropOverlay();
+    RectF ChevronRect(bool left) const;
+    bool NearChevron(bool left) const;
     void DrawSideChevrons();
     void DrawToolbar();
     void DrawThumbnailStrip();
@@ -394,6 +396,9 @@ private:
     std::vector<PropSection> info_;
     bool infoBuilt_ = false;
     RectF infoPanelRect_, infoCloseRect_, infoCopyRect_;
+    Uint8 upButton_ = 0;      // the last button released, and when: see SDL_EVENT_MOUSE_BUTTON_DOWN
+    Uint64 upTime_ = 0;
+    bool echoClick_ = false;
     float infoScrollY_ = 0, infoMaxScrollY_ = 0;
 
     // thumbnails
@@ -1585,6 +1590,22 @@ void App::MaybeRequestFullRes() {
 }
 
 // Which element is under the cursor: repaint only when it changes
+// Side arrows. With the details open, the left one goes next to the panel instead of over its text, and if the window is
+// too narrow for that it is not there
+RectF App::ChevronRect(bool left) const {
+    const float cy = ViewportRect().CY();
+    float x = left ? 12.0f : W() - 52.0f;
+    if (left && settings_.showInfo && !cropMode_ && HasImage() && infoPanelRect_.t < cy + 28.0f && infoPanelRect_.b > cy - 28.0f) {
+        x = infoPanelRect_.r + 12.0f;
+        if (x + 40.0f > W() - 64.0f) return RectF(-100.0f, -100.0f, -100.0f, -100.0f);
+    }
+    return RectF(x, cy - 28.0f, x + 40.0f, cy + 28.0f);
+}
+
+bool App::NearChevron(bool left) const {
+    return mouseInside_ && std::fabs(mouseX_ - ChevronRect(left).CX()) < 78.0f;
+}
+
 int App::ComputeHoverKey() const {
     if (!mouseInside_) return -1;
     int key = IsNearWindowButtons() ? 1 : 0;
@@ -1597,12 +1618,10 @@ int App::ComputeHoverKey() const {
     size_t t = 0;
     if (HitTestThumbStrip(mouseX_, mouseY_, t)) return 1000 + (int)t + key * 100000;
     if (files_.size() > 1) {
-        RectF vp = ViewportRect();
-        float cy = vp.CY();
-        if (RectF(12, cy - 28, 52, cy + 28).Contains(mouseX_, mouseY_)) return 70 + key * 100000;
-        if (RectF(W() - 52, cy - 28, W() - 12, cy + 28).Contains(mouseX_, mouseY_)) return 71 + key * 100000;
-        if (mouseX_ < 110.0f) return 72 + key * 100000;
-        if (mouseX_ > W() - 110.0f) return 73 + key * 100000;
+        if (ChevronRect(true).Contains(mouseX_, mouseY_)) return 70 + key * 100000;
+        if (ChevronRect(false).Contains(mouseX_, mouseY_)) return 71 + key * 100000;
+        if (NearChevron(true)) return 72 + key * 100000;
+        if (NearChevron(false)) return 73 + key * 100000;
     }
     return key * 100000;
 }
@@ -1789,19 +1808,18 @@ void App::DrawCropOverlay() {
 
 void App::DrawSideChevrons() {
     if (files_.size() <= 1 || hudAlpha_ < 0.02f) return;
-    float cy = ViewportRect().CY();
-    auto chevron = [&](float cx, bool left) {
-        RectF rc(cx - 20.0f, cy - 28.0f, cx + 20.0f, cy + 28.0f);
+    auto chevron = [&](bool left) {
+        const RectF rc = ChevronRect(left);
+        if (rc.r <= rc.l) return;
         bool hov = rc.Contains(mouseX_, mouseY_);
-        bool nearEdge = mouseInside_ && (left ? (mouseX_ < 110.0f) : (mouseX_ > W() - 110.0f));
-        float a = hudAlpha_ * (hov ? 1.0f : (nearEdge ? 0.85f : 0.35f));
+        float a = hudAlpha_ * (hov ? 1.0f : (NearChevron(left) ? 0.85f : 0.35f));
         if (a < 0.02f) return;
         r_.FillRoundRect(rc, 10.0f, (hov ? Palette::Hover() : Palette::Surface()).A(a));
         r_.StrokeRoundRect(rc, 10.0f, 1.0f, Palette::Border().A(a));
         DrawIcon(left ? ToolAction::Prev : ToolAction::Next, rc, Palette::IconNormal().A(a));
     };
-    chevron(32.0f, true);
-    chevron(W() - 32.0f, false);
+    chevron(true);
+    chevron(false);
 }
 
 void App::DrawToolbar() {
@@ -2199,8 +2217,7 @@ void App::OnMouseDown(float x, float y, int button, int clicks) {
         bool onUi = toolbarRect_.Contains(x, y) || y < TOPBAR_HEIGHT || y >= ViewportRect().b || inInfo;
         size_t t;
         bool onChevron = files_.size() > 1 && hudAlpha_ > 0.25f &&
-                         (RectF(12, ViewportRect().CY() - 28, 52, ViewportRect().CY() + 28).Contains(x, y) ||
-                          RectF(W() - 52, ViewportRect().CY() - 28, W() - 12, ViewportRect().CY() + 28).Contains(x, y));
+                         (ChevronRect(true).Contains(x, y) || ChevronRect(false).Contains(x, y));
         if (!cropMode_ && !onUi && !onChevron && !HitTestThumbStrip(x, y, t) && HasImage()) {
             settings_.showHud = hudBeforeClick_;
             settings_.Save();
@@ -2232,9 +2249,8 @@ void App::OnMouseDown(float x, float y, int button, int clicks) {
     }
     // 4. Side chevrons
     if (!cropMode_ && hudAlpha_ > 0.25f && files_.size() > 1) {
-        float cy = ViewportRect().CY();
-        if (RectF(12, cy - 28, 52, cy + 28).Contains(x, y)) { Navigate(-1); return; }
-        if (RectF(W() - 52, cy - 28, W() - 12, cy + 28).Contains(x, y)) { Navigate(1); return; }
+        if (ChevronRect(true).Contains(x, y)) { Navigate(-1); return; }
+        if (ChevronRect(false).Contains(x, y)) { Navigate(1); return; }
     }
     // 5. Crop
     if (cropMode_) {
@@ -2422,10 +2438,17 @@ void App::HandleEvent(const SDL_Event& e) {
         OnMouseMove(toDip(e.motion.x), toDip(e.motion.y));
         break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        // With some window managers (openbox) an instantaneous click, like the tap on a touchpad can be, comes twice: the
+        // second one, at most a frame later. Nobody releases and presses again that fast
+        echoClick_ = e.button.button == upButton_ && e.button.timestamp - upTime_ < 25000000;
+        if (echoClick_) break;
         OnMouseDown(toDip(e.button.x), toDip(e.button.y), e.button.button, e.button.clicks);
         dirty_ = true;
         break;
     case SDL_EVENT_MOUSE_BUTTON_UP:
+        if (echoClick_) break;
+        upButton_ = e.button.button;
+        upTime_ = e.button.timestamp;
         OnMouseUp(toDip(e.button.x), toDip(e.button.y), e.button.button);
         break;
     case SDL_EVENT_MOUSE_WHEEL: {

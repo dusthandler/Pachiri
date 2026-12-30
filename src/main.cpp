@@ -1858,6 +1858,25 @@ private:
     }
 
     // Identifies the interactive element under the cursor: we only repaint when this changes
+    // Side arrows. With the details open, the left one goes next to the panel instead of over its text, and if the window
+    // is too narrow for that it is not there
+    D2D1_RECT_F ChevronRect(bool left) const {
+        const D2D1_SIZE_F sz = GetClientDips();
+        const D2D1_RECT_F vp = GetViewportRect();
+        const float cy = (vp.top + vp.bottom) * 0.5f;
+        float x = left ? 12.0f : sz.width - 52.0f;
+        if (left && settings_.showInfo && !cropMode_ && !image_.frames.empty() &&
+            infoPanelRect_.top < cy + 28.0f && infoPanelRect_.bottom > cy - 28.0f) {
+            x = infoPanelRect_.right + 12.0f;
+            if (x + 40.0f > sz.width - 64.0f) return D2D1::RectF(-100.0f, -100.0f, -100.0f, -100.0f);
+        }
+        return D2D1::RectF(x, cy - 28.0f, x + 40.0f, cy + 28.0f);
+    }
+    bool NearChevron(bool left) const {
+        const D2D1_RECT_F rc = ChevronRect(left);
+        return std::fabs(mouseX_ - (rc.left + rc.right) * 0.5f) < 78.0f;
+    }
+
     int ComputeHoverKey() const {
         float x = mouseX_, y = mouseY_;
         for (size_t i = 0; i < winButtons_.size(); ++i)
@@ -1872,13 +1891,10 @@ private:
         size_t t = 0;
         if (HitTestThumbStrip(x, y, t)) return 100000 + (int)t;
         if (!cropMode_ && folderFiles_.size() > 1) {
-            D2D1_SIZE_F sz = GetClientDips();
-            D2D1_RECT_F vp = GetViewportRect();
-            float cy = (vp.top + vp.bottom) * 0.5f;
-            if (PtInRectF(D2D1::RectF(12.0f, cy - 28.0f, 52.0f, cy + 28.0f), x, y)) return 401;
-            if (PtInRectF(D2D1::RectF(sz.width - 52.0f, cy - 28.0f, sz.width - 12.0f, cy + 28.0f), x, y)) return 402;
-            if (x >= 0.0f && x < 110.0f) return 403;
-            if (x > sz.width - 110.0f) return 404;
+            if (PtInRectF(ChevronRect(true), x, y)) return 401;
+            if (PtInRectF(ChevronRect(false), x, y)) return 402;
+            if (NearChevron(true)) return 403;
+            if (NearChevron(false)) return 404;
         }
         return 0;
     }
@@ -2264,7 +2280,7 @@ private:
         if (image_.frames.empty() && loadFailed_) {
             DrawErrorState(sz);
             if (settings_.showThumbnails && folderFiles_.size() > 1) DrawThumbnailStrip(sz);
-            DrawSideChevrons(sz);
+            DrawSideChevrons();
             DrawTopOverlay(sz, 1.0f, 1.0f);
             DrawToolbar();
         } else if (image_.frames.empty() || frameBitmaps_.empty()) {
@@ -2278,7 +2294,7 @@ private:
             } else {
                 if (settings_.showInfo) DrawInfoOverlay();
                 if (settings_.showThumbnails && folderFiles_.size() > 1) DrawThumbnailStrip(sz);
-                DrawSideChevrons(sz);
+                DrawSideChevrons();
                 DrawTopOverlay(sz, hudAlpha_, winBtnsAlpha_);
             }
             DrawToolbar();
@@ -2548,16 +2564,14 @@ private:
         }
     }
 
-    void DrawSideChevrons(D2D1_SIZE_F sz) {
+    void DrawSideChevrons() {
         if (folderFiles_.size() <= 1 || hudAlpha_ < 0.02f) return;
-        D2D1_RECT_F vp = GetViewportRect();
-        float cy = (vp.top + vp.bottom) * 0.5f;
 
-        auto drawChevron = [&](float cx, bool isLeft) {
-            D2D1_RECT_F rc = D2D1::RectF(cx - 20.0f, cy - 28.0f, cx + 20.0f, cy + 28.0f);
+        auto drawChevron = [&](bool isLeft) {
+            const D2D1_RECT_F rc = ChevronRect(isLeft);
+            if (rc.right <= rc.left) return;
             bool hov = PtInRectF(rc, mouseX_, mouseY_);
-            bool nearEdge = isLeft ? (mouseX_ < 110.0f) : (mouseX_ > sz.width - 110.0f);
-            float a = hudAlpha_ * (hov ? 1.0f : (nearEdge ? 0.85f : 0.35f));
+            float a = hudAlpha_ * (hov ? 1.0f : (NearChevron(isLeft) ? 0.85f : 0.35f));
             if (a < 0.02f) return;
 
             D2D1_COLOR_F bg = hov ? Palette::Hover() : Palette::Surface();
@@ -2573,8 +2587,8 @@ private:
             DrawVectorIcon(isLeft ? ToolAction::Prev : ToolAction::Next, rc, ic);
         };
 
-        drawChevron(32.0f, true);
-        drawChevron(sz.width - 32.0f, false);
+        drawChevron(true);
+        drawChevron(false);
     }
 
     void DrawToolbar() {
@@ -3428,13 +3442,8 @@ private:
 
             // 4. Side chevron clicks when HUD is visible
             if (!cropMode_ && hudAlpha_ > 0.25f && folderFiles_.size() > 1) {
-                D2D1_SIZE_F sz = GetClientDips();
-                D2D1_RECT_F vp = GetViewportRect();
-                float cy = (vp.top + vp.bottom) * 0.5f;
-                D2D1_RECT_F leftChev = D2D1::RectF(12.0f, cy - 28.0f, 52.0f, cy + 28.0f);
-                D2D1_RECT_F rightChev = D2D1::RectF(sz.width - 52.0f, cy - 28.0f, sz.width - 12.0f, cy + 28.0f);
-                if (PtInRectF(leftChev, mouseX_, mouseY_)) { Navigate(-1); return 0; }
-                if (PtInRectF(rightChev, mouseX_, mouseY_)) { Navigate(1); return 0; }
+                if (PtInRectF(ChevronRect(true), mouseX_, mouseY_)) { Navigate(-1); return 0; }
+                if (PtInRectF(ChevronRect(false), mouseX_, mouseY_)) { Navigate(1); return 0; }
             }
 
             // 5. Crop interaction
@@ -3484,16 +3493,21 @@ private:
         }
 
         case WM_LBUTTONDBLCLK: {
-            float x = GET_X_LPARAM(lp) * 96.0f / dpi_;
-            float y = GET_Y_LPARAM(lp) * 96.0f / dpi_;
-            bool inInfo = settings_.showInfo && PtInRectF(infoPanelRect_, x, y);
-            if (!cropMode_ && !inInfo && y >= TOPBAR_HEIGHT && !PtInRectF(toolbarRect_, x, y) && y < GetViewportRect().bottom) {
-                // Restore persistent ShowHud preference from before the first click of this double-click
+            const float x = GET_X_LPARAM(lp) * 96.0f / dpi_;
+            const float y = GET_Y_LPARAM(lp) * 96.0f / dpi_;
+            const bool onUi = y < TOPBAR_HEIGHT || y >= GetViewportRect().bottom || PtInRectF(toolbarRect_, x, y) ||
+                              (settings_.showInfo && !image_.frames.empty() && PtInRectF(infoPanelRect_, x, y)) ||
+                              (folderFiles_.size() > 1 && hudAlpha_ > 0.25f && (PtInRectF(ChevronRect(true), x, y) || PtInRectF(ChevronRect(false), x, y)));
+            if (cropMode_ || onUi || (image_.frames.empty() && !loadFailed_)) {
+                // Not on the photo: the second click is just another click (twice on "Siguiente" moves twice)
+                return WndProc(WM_LBUTTONDOWN, wp, lp);
+            }
+            if (!image_.frames.empty()) { // undo what the first click of the two did
                 settings_.showHud = hudBeforeClick_;
                 settings_.Save();
                 KickAnim();
-                ToggleFullscreen();
             }
+            ToggleFullscreen();
             return 0;
         }
 
