@@ -1,8 +1,9 @@
 ﻿$ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"   # Invoke-WebRequest is much faster without the progress bar
-# Downloads what Velo needs besides its own code, always the same versions, checked by SHA-256:
+# Downloads what Pachiri needs besides its own code, always the same versions, checked by SHA-256:
 #   third_party\mpv\     libmpv-2.dll + headers: the video engine
 #   third_party\vulkan\  vulkan-1.dll: Vulkan loader, used only on PCs whose graphics driver did not install one
+#   third_party\libraw\  source code of LibRaw, for the RAW photos: build.ps1 compiles it
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 
@@ -21,7 +22,7 @@ function Test-Hash($file, $sha) {
     return (Test-Path $file) -and ((Get-FileHash $file -Algorithm SHA256).Hash -eq $sha)
 }
 
-$tmp = Join-Path $env:TEMP ("velo_deps_" + [guid]::NewGuid().ToString("N"))
+$tmp = Join-Path $env:TEMP ("pachiri_deps_" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $tmp -Force | Out-Null
 try {
     # ---- 1. Video engine: libmpv (shinchiro/mpv-winbuild-cmake, release 20261210) ----
@@ -72,6 +73,18 @@ try {
         Copy-Item -Path (Join-Path $src "x64\vulkan-1.dll") -Destination $vkDir -Force
         Copy-Item -Path (Join-Path $src "VulkanRT-License.txt") -Destination $vkDir -Force
         Write-Host "Vulkan listo en $vkDir"
+    }
+
+    # ---- 3. LibRaw 0.22.3 (camera RAW files), official source code ----
+    $rawDir = Join-Path $here "libraw"
+    if (Test-Path (Join-Path $rawDir "LibRaw-0.22.3\libraw\libraw.h")) {
+        Write-Host "LibRaw ya esta en $rawDir"
+    } else {
+        $zip = Get-Download "https://github.com/LibRaw/LibRaw/archive/refs/tags/0.22.3.zip" `
+                            "EA2F0DF6FF1CE7FD4D9A21780385A8BA4B195C95173FCEBE7E543D5AD7C0DB5E" $tmp "LibRaw-0.22.3.zip"
+        New-Item -ItemType Directory -Path $rawDir -Force | Out-Null
+        Expand-Archive -Path $zip -DestinationPath $rawDir -Force
+        Write-Host "LibRaw listo en $rawDir"
     }
 } finally {
     Remove-Item -Path $tmp -Recurse -Force -ErrorAction SilentlyContinue

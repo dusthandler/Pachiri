@@ -40,24 +40,41 @@ if (-not $vcvars) {
     throw "No se encontro Visual Studio con las herramientas de C++ (vcvars64.bat). Instala 'Build Tools para Visual Studio' con 'Desarrollo para el escritorio con C++'."
 }
 
-# 3. Dependencies: video engine (libmpv, loaded only when a video is opened) and the fallback Vulkan loader
+# 3. Dependencies: video engine (libmpv, loaded only when a video is opened), the fallback Vulkan loader and LibRaw
 $mpvDir = Join-Path $root "third_party\mpv"
 $vkDir = Join-Path $root "third_party\vulkan"
+$rawSrc = Join-Path $root "third_party\libraw\LibRaw-0.22.3"
 if (-not (Test-Path (Join-Path $mpvDir "include\mpv\client.h")) -or -not (Test-Path (Join-Path $mpvDir "libmpv-2.dll")) -or
-    -not (Test-Path (Join-Path $vkDir "vulkan-1.dll"))) {
+    -not (Test-Path (Join-Path $vkDir "vulkan-1.dll")) -or -not (Test-Path (Join-Path $rawSrc "libraw\libraw.h"))) {
     Write-Host "Faltan dependencias: descargandolas..."
     & (Join-Path $root "third_party\get_deps.ps1")
 }
 
-# 4. Compile resource (/c65001 UTF-8, icon + manifest) + C++20 release binary (/utf-8, static CRT /MT, zero external DLLs)
+# 4. LibRaw (RAW photos) as a DLL of its own, loaded with the first RAW. Compiled only once. /openmp: develops with every
+#    core, and for that it needs vcomp140.dll, which comes with Visual Studio to be distributed with the programs
+$rawOut = Join-Path $root "third_party\libraw\build"
+if (-not (Test-Path (Join-Path $rawOut "libraw.dll")) -or -not (Test-Path (Join-Path $rawOut "vcomp140.dll"))) {
+    Write-Host "Compilando LibRaw (solo la primera vez)..."
+    New-Item -ItemType Directory -Path $rawOut -Force | Out-Null
+    # Everything except the _ph files, which stand for the parts that somebody may want to leave out
+    Get-ChildItem (Join-Path $rawSrc "src") -Recurse -Filter "*.cpp" | Where-Object { $_.Name -notlike "*_ph.cpp" } |
+        ForEach-Object { $_.FullName.Substring($rawSrc.Length + 1) } | Set-Content (Join-Path $rawOut "sources.txt") -Encoding ASCII
+    $cmd = "`"$vcvars`" && cd /d `"$rawSrc`" && cl.exe /nologo /LD /MP /O2 /MT /EHsc /W0 /openmp /DNDEBUG /DWIN32 /DLIBRAW_BUILDLIB /I. /Fo:`"$rawOut\\`" /Fe:`"$rawOut\libraw.dll`" @`"$rawOut\sources.txt`" /link ws2_32.lib && for /d %D in (`"!VCToolsRedistDir!x64\Microsoft.VC*.OpenMP`") do copy /y `"%D\vcomp140.dll`" `"$rawOut\`""
+    cmd.exe /v:on /c $cmd
+    Remove-Item (Join-Path $rawOut "*.obj") -ErrorAction SilentlyContinue
+    if (-not (Test-Path (Join-Path $rawOut "libraw.dll"))) { throw "No se pudo compilar LibRaw" }
+    if (-not (Test-Path (Join-Path $rawOut "vcomp140.dll"))) { throw "Falta vcomp140.dll en la carpeta VC\Redist de Visual Studio" }
+}
+
+# 5. Compile resource (/c65001 UTF-8, icon + manifest) + C++20 release binary (/utf-8, static CRT /MT, zero external DLLs)
 #    /MANIFEST:NO: the manifest comes from res\pachiri.manifest (embedded through pachiri.rc)
-$cmd = "`"$vcvars`" && cd /d `"$root`" && rc.exe /nologo /c65001 /i `"src`" /fo `"$buildDir\pachiri.res`" `"res\pachiri.rc`" && cl.exe /nologo /utf-8 /std:c++20 /O2 /GL /EHsc /MT /W3 /DNDEBUG $define /I`"third_party\mpv\include`" /Fo:`"$buildDir\\`" /Fe:`"$buildDir\Pachiri.exe`" `"src\main.cpp`" `"$buildDir\pachiri.res`" /link /LTCG /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF /MANIFEST:NO"
+$cmd = "`"$vcvars`" && cd /d `"$root`" && rc.exe /nologo /c65001 /i `"src`" /fo `"$buildDir\pachiri.res`" `"res\pachiri.rc`" && cl.exe /nologo /utf-8 /std:c++20 /O2 /GL /EHsc /MT /W3 /DNDEBUG $define /I`"third_party\mpv\include`" /I`"third_party\libraw\LibRaw-0.22.3`" /Fo:`"$buildDir\\`" /Fe:`"$buildDir\Pachiri.exe`" `"src\main.cpp`" `"$buildDir\pachiri.res`" /link /LTCG /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF /MANIFEST:NO"
 cmd.exe /c $cmd
 if ($LASTEXITCODE -ne 0) {
     throw "Error de compilacion (exit code $LASTEXITCODE)"
 }
 
-# 5. Ship the dependencies next to the exe (only copied when they changed: libmpv is big)
+# 6. Ship the dependencies next to the exe (only copied when they changed: libmpv is big)
 function Copy-IfChanged($src, $dst) {
     $s = Get-Item $src
     $same = (Test-Path $dst) -and ((Get-Item $dst).Length -eq $s.Length) -and ((Get-Item $dst).LastWriteTimeUtc -eq $s.LastWriteTimeUtc)
@@ -69,6 +86,8 @@ function Copy-IfChanged($src, $dst) {
 Copy-IfChanged (Join-Path $mpvDir "libmpv-2.dll") (Join-Path $buildDir "libmpv-2.dll")
 Copy-IfChanged (Join-Path $vkDir "vulkan-1.dll") (Join-Path $buildDir "vulkan\vulkan-1.dll")
 Copy-IfChanged (Join-Path $vkDir "VulkanRT-License.txt") (Join-Path $buildDir "vulkan\VulkanRT-License.txt")
+Copy-IfChanged (Join-Path $rawOut "libraw.dll") (Join-Path $buildDir "raw\libraw.dll")
+Copy-IfChanged (Join-Path $rawOut "vcomp140.dll") (Join-Path $buildDir "raw\vcomp140.dll")
 
 $exe = Get-Item (Join-Path $buildDir "Pachiri.exe")
 Write-Host ("Compilado con exito: {0} ({1:N1} KB)" -f $exe.FullName, ($exe.Length / 1KB))
