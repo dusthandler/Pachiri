@@ -5,9 +5,12 @@ descarga: [Windows](#windows) y [Linux](#linux).
 
 ## Windows
 
-Junto a `Pachiri.exe` se distribuyen, sin modificar,
-**`libmpv-2.dll`** (el motor de reproducción de vídeo, que Pachiri carga solo cuando abres un vídeo) y
-**`vulkan\vulkan-1.dll`** (el cargador de Vulkan, solo para PC que no lo tengan).
+Junto a `Pachiri.exe` se distribuyen, sin modificar:
+
+- **`libmpv-2.dll`**, el motor de reproducción de vídeo. Pachiri lo carga solo cuando abres un vídeo.
+- **`vulkan\vulkan-1.dll`**, el cargador de Vulkan, solo para PC que no lo tengan.
+- **`raw\libraw.dll`**, que lee y revela las fotos RAW, y **`raw\vcomp140.dll`**, que reparte ese trabajo entre los
+  núcleos del procesador. Pachiri las carga solo cuando hay un RAW que abrir.
 
 ### libmpv-2.dll
 
@@ -48,6 +51,22 @@ cada biblioteca incluida. Las principales:
 
 Pachiri solo la carga si Windows no tiene ya un cargador de Vulkan instalado por el controlador de la gráfica.
 
+### raw\libraw.dll
+
+| | |
+|---|---|
+| Proyecto | LibRaw — https://www.libraw.org · https://github.com/LibRaw/LibRaw |
+| Versión | 0.22.3 (`https://github.com/LibRaw/LibRaw/archive/refs/tags/0.22.3.zip`, SHA-256 `ea2f0df6ff1ce7fd4d9a21780385a8ba4b195c95173fcebe7e543d5ad7c0db5e`) |
+| Compilación | Sin cambios, con `build.ps1` de este repositorio |
+| Licencia | LGPL-2.1 o CDDL-1.0, a elegir; aquí, **LGPL-2.1** (texto completo, con los avisos de dcraw, DCB, FBDD, X3F y Adobe DNG SDK, en `raw\LibRaw-License.txt`) |
+
+Puedes cambiarla por otra compilación de la misma versión.
+
+### raw\vcomp140.dll
+
+Biblioteca de OpenMP de Microsoft Visual C++ 2022, que viene con el compilador para distribuirla con los programas que
+la usan (https://learn.microsoft.com/visualstudio/releases/2022/redistribution). © Microsoft Corporation.
+
 ## Linux
 
 La carpeta portable (`Pachiri-…-linux-x86_64.tar.gz`) lleva en `lib/` las bibliotecas que Pachiri necesita, para
@@ -61,6 +80,8 @@ está en `lib/PAQUETES.txt` dentro de la descarga.
 | libmpv 0.40.0 | Reproductor | Compilada de https://github.com/mpv-player/mpv (`v0.40.0`) con el mismo script | GPL-2.0-or-later (compilada en modo GPL) |
 | libplacebo, libass, dav1d, libva, uchardet, lcms2, libpulse, libvulkan… | Renderizado, subtítulos, AV1, decodificación por GPU, sonido | Paquetes de Ubuntu 24.04 | LGPL-2.1+, ISC, BSD-2, MIT, MPL-1.1/GPL/LGPL, MIT, LGPL-2.1+, Apache-2.0 |
 | libjpeg-turbo, libpng, libwebp, giflib, libtiff, libheif, libde265, libexif | Fotos | Paquetes de Ubuntu 24.04 | IJG/BSD-3, libpng, BSD-3, MIT, libtiff, LGPL-3.0+, LGPL-3.0+, LGPL-2.1+ |
+| LibRaw 0.22.3 | Fotos RAW | Compilada de https://github.com/LibRaw/LibRaw (`0.22.3`) con el mismo script | LGPL-2.1 o CDDL-1.0; aquí, LGPL-2.1 (`lib/LibRaw-LICENSE.txt`) |
+| libgomp | Reparte el revelado de los RAW entre los núcleos | Paquete de Ubuntu 24.04 (GCC) | GPL-3.0+ con la excepción de GCC |
 | Inter 4.1 (carpeta `fonts`) | Tipografía de la interfaz | https://github.com/rsms/inter | SIL Open Font License 1.1 (`fonts/OFL.txt`) |
 
 No se incluyen las del propio sistema (glibc, controladores de la gráfica, libdrm, X11/Wayland, ALSA, fuentes):
@@ -70,7 +91,8 @@ gráfica; la incluida (`lib/va`) es solo para los que no.
 ## Código fuente
 
 - Pachiri: este repositorio.
-- Linux: SDL, FFmpeg y libmpv se compilan con `linux/packaging/build-deps.sh`, que descarga siempre las mismas
+- LibRaw: en Windows, `third_party\get_deps.ps1` descarga el código exacto que se compila, de su repositorio oficial.
+- Linux: SDL, FFmpeg, libmpv y LibRaw se compilan con `linux/packaging/build-deps.sh`, que descarga siempre las mismas
   versiones de sus repositorios oficiales. El resto sale de paquetes de Ubuntu 24.04: su código fuente exacto se
   obtiene con `apt-get source <paquete>=<versión>` usando los datos de `lib/PAQUETES.txt`.
 - libmpv y sus bibliotecas: el código de cada componente está en su proyecto original, en las versiones que fija

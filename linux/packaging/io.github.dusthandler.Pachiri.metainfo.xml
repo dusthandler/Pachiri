@@ -8,13 +8,15 @@
   <summary xml:lang="en">Light and fast photo and video viewer</summary>
   <description>
     <p>Pachiri abre tus fotos y vídeos en un parpadeo. Recorre la carpeta con las flechas, haz zoom, gira,
-    recorta y reproduce vídeos con subtítulos y varias pistas de audio, todo en una ventana sencilla.</p>
+    recorta y reproduce vídeos con subtítulos y varias pistas de audio, todo en una ventana sencilla. También abre
+    los RAW de las cámaras, tan rápido como un JPG.</p>
   </description>
   <launchable type="desktop-id">pachiri.desktop</launchable>
   <url type="homepage">https://github.com/dusthandler/Pachiri</url>
   <developer id="io.github.dusthandler"><name>DustHandler</name></developer>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.1.0" date="2026-12-30"/>
     <release version="1.0.1" date="2026-12-30"/>
     <release version="1.0.0" date="2026-12-18"/>
   </releases>

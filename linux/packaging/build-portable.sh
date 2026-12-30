@@ -140,6 +140,8 @@ cp "$HERE/packaging/LEEME.txt" "$OUT/"
 cp "$HERE/../LICENSE" "$OUT/LICENSE.txt"
 cp "$HERE/../THIRD_PARTY_NOTICES.md" "$OUT/"
 cp "$HERE/fonts/OFL.txt" "$OUT/fonts/"
+RAW_DOC="$(pkg-config --variable=prefix libraw_r)/share/doc/libraw" # where LibRaw's own "make install" leaves it
+if [ -f "$RAW_DOC/LICENSE.LGPL" ]; then cat "$RAW_DOC/COPYRIGHT" "$RAW_DOC/LICENSE.LGPL" > "$OUT/lib/LibRaw-LICENSE.txt"; fi
 chmod +x "$OUT/pachiri"
 
 TAR="$BUILD/Pachiri-$VERSION-linux-x86_64.tar.gz"

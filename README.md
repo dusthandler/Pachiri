@@ -20,6 +20,11 @@ fotos van igual de rápidas que si el vídeo no existiera.
 **Fotos**
 - JPEG, PNG, WebP, GIF animado, BMP, TIFF (varias páginas), ICO, HEIC/HEIF y AVIF (en Windows, estos dos con
   las extensiones gratuitas de la Microsoft Store; en Linux vienen incluidos).
+- **RAW** de Canon, Nikon, Sony, Fujifilm, Panasonic, Olympus, Pentax, Leica, Samsung, DJI, móviles (DNG)… Se abren
+  tan rápido como un JPG, porque primero enseña el que la cámara guarda dentro, y se revelan cuando te acercas y a ese
+  JPG le faltan píxeles. El archivo RAW nunca se toca: lo que giras o recortas se guarda aparte, en un JPG.
+- Si tu cámara guarda RAW y JPG de cada foto, salen los dos para que puedas compararlos, y un botón los junta para que
+  cada foto salga una sola vez.
 - Respeta la orientación EXIF y el perfil de color de la foto.
 - Zoom suave, 1:1 real, pantalla completa, tira de miniaturas y panel de información (tamaño, cámara, EXIF…).
 - Girar, voltear y recortar. Los giros de JPEG se guardan **sin pérdida** cuando es posible.
@@ -45,8 +50,8 @@ fotos van igual de rápidas que si el vídeo no existiera.
 | Ctrl+C | Copiar imagen | , . | Fotograma anterior / siguiente |
 | Ctrl+S | Guardar cambios | Mayús + , . | Más lenta / más rápida |
 | T / I | Fondo / información | Re Pág / Av Pág | Archivo anterior / siguiente |
-| Clic | Mostrar / ocultar barra | Clic / doble clic | Pausa / pantalla completa |
-| | | Clic derecho | Menú |
+| J | Juntar / separar RAW y JPG | Clic / doble clic | Pausa / pantalla completa |
+| Clic | Mostrar / ocultar barra | Clic derecho | Menú |
 
 En los dos modos: **rueda** o **+ −** zoom (en vídeos, la rueda sobre la barra cambia el volumen),
 **arrastrar** para moverte con zoom, **0** ajustar a la ventana, **1** tamaño real, **B** miniaturas,
@@ -97,7 +102,7 @@ para decodificar vídeo con VA-API (Intel, AMD) y NVDEC (NVIDIA) cuando está di
 Requisitos: Windows 10/11 x64 y *Build Tools para Visual Studio 2022* con «Desarrollo para el escritorio con C++».
 
 ```powershell
-.\build.ps1                     # compila build\Pachiri.exe y deja libmpv-2.dll al lado
+.\build.ps1                     # compila build\Pachiri.exe y deja al lado las DLL que usa
 .\build\Pachiri.exe --instalar  # opcional: instala la versión compilada
 .\build.ps1 -Prueba             # compila aparte «PachiriPrueba», para probar la instalación sin tocar la tuya
 ```
@@ -111,27 +116,30 @@ versiones y comprueba su huella SHA-256:
 - **vulkan-1.dll**, el cargador oficial de Vulkan (LunarG). libmpv no arranca sin él aunque Pachiri reproduzca con
   Direct3D 11. Casi todos los PC ya lo tienen por el controlador de la gráfica; Pachiri solo usa su copia (carpeta
   `vulkan`) en los que no.
+- **LibRaw** (fotos RAW), de [LibRaw/LibRaw](https://github.com/LibRaw/LibRaw). Este llega como código y `build.ps1` lo
+  compila la primera vez. Pachiri solo carga su DLL (carpeta `raw`) cuando hay un RAW que abrir.
 
 ### Linux
 
 Requisitos: CMake, Ninja, un compilador de C++20 y las bibliotecas de desarrollo de SDL3, FreeType, libpng,
-libjpeg-turbo, libwebp, giflib, libtiff, libheif, libexif, libmpv y FFmpeg. En Ubuntu 24.04 (SDL3 hay que
+libjpeg-turbo, libwebp, giflib, libtiff, libheif, libexif, LibRaw, libmpv y FFmpeg. En Ubuntu 24.04 (SDL3 hay que
 compilarlo aparte si tu distribución no lo trae):
 
 ```sh
 sudo apt install cmake ninja-build g++ libfreetype-dev libpng-dev libturbojpeg0-dev libwebp-dev libgif-dev \
-    libtiff-dev libheif-dev libheif-plugin-libde265 libheif-plugin-dav1d libexif-dev libmpv-dev \
+    libtiff-dev libheif-dev libheif-plugin-libde265 libheif-plugin-dav1d libexif-dev libraw-dev libmpv-dev \
     libavformat-dev libavcodec-dev libswscale-dev libavutil-dev
 cd linux
 cmake -B build -G Ninja && cmake --build build
 ./build/pachiri foto.jpg
 ```
 
-libmpv y FFmpeg se cargan solo cuando hacen falta (el primer vídeo o su miniatura), como en Windows.
+libmpv, FFmpeg y LibRaw se cargan solo cuando hacen falta (el primer vídeo o el primer RAW), como en Windows.
 
 `linux/packaging/build-portable.sh` prepara la carpeta portable de las descargas. Usa un FFmpeg y un libmpv
 compilados solo con lo que un reproductor necesita (decodificadores, sin codificadores ni extras), con
-`linux/packaging/build-deps.sh`; así la descarga pesa una fracción de lo que pesaría con los de la distribución.
+`linux/packaging/build-deps.sh`; así la descarga pesa una fracción de lo que pesaría con los de la distribución. El
+mismo script compila el último LibRaw, que conoce más cámaras que el de las distribuciones.
 
 ## Licencia
 
@@ -139,5 +147,5 @@ Pachiri es software libre bajo la licencia **GNU GPL versión 3 o posterior** (v
 Puedes usarlo, estudiarlo, modificarlo y redistribuirlo, también cobrando por ello, siempre que las versiones
 que distribuyas sigan siendo GPL y con su código fuente disponible.
 
-El motor de vídeo (libmpv con FFmpeg y otras bibliotecas) tiene sus propias licencias, todas compatibles: ver
+El motor de vídeo (libmpv con FFmpeg y otras bibliotecas) y LibRaw tienen sus propias licencias, todas compatibles: ver
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

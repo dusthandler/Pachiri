@@ -73,6 +73,7 @@ inline constexpr Companion kCompanions[] = {
     { L"vulkan\\VulkanRT-License.txt", false },
     { L"raw\\libraw.dll", true },
     { L"raw\\vcomp140.dll", true },
+    { L"raw\\LibRaw-License.txt", false },
     { L"LICENSE.txt", false },
     { L"THIRD_PARTY_NOTICES.md", false },
 };

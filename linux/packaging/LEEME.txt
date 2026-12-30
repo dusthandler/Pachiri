@@ -28,6 +28,7 @@ ATAJOS
   ← →  anterior / siguiente      Rueda  zoom              0  ajustar     1  tamaño real
   R / L  girar                   H  voltear               C  recortar    Ctrl+S  guardar
   B  miniaturas                  I  información           T  fondo de transparencia
+  J  juntar o separar cada RAW y su JPG
   F  pantalla completa           Supr  a la Papelera      Ctrl+E  mostrar en la carpeta
   Vídeo: Espacio pausa, ← → 5 s, ↑ ↓ volumen, M silencio, S subtítulos, A audio, < > velocidad
 

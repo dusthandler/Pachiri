@@ -88,6 +88,7 @@ Copy-IfChanged (Join-Path $vkDir "vulkan-1.dll") (Join-Path $buildDir "vulkan\vu
 Copy-IfChanged (Join-Path $vkDir "VulkanRT-License.txt") (Join-Path $buildDir "vulkan\VulkanRT-License.txt")
 Copy-IfChanged (Join-Path $rawOut "libraw.dll") (Join-Path $buildDir "raw\libraw.dll")
 Copy-IfChanged (Join-Path $rawOut "vcomp140.dll") (Join-Path $buildDir "raw\vcomp140.dll")
+Get-Content (Join-Path $rawSrc "COPYRIGHT"), (Join-Path $rawSrc "LICENSE.LGPL") | Set-Content (Join-Path $buildDir "raw\LibRaw-License.txt") -Encoding ASCII
 
 $exe = Get-Item (Join-Path $buildDir "Pachiri.exe")
 Write-Host ("Compilado con exito: {0} ({1:N1} KB)" -f $exe.FullName, ($exe.Length / 1KB))
