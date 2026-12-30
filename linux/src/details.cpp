@@ -141,11 +141,16 @@ std::string FormatBytes(unsigned long long n) {
     return Num(v, v < 10 ? 2 : (v < 100 ? 1 : 0)) + " " + units[u] + " (" + Num((double)n, 0) + " bytes)";
 }
 
-std::vector<PropSection> LoadImageDetails(const std::string& path, const std::string& format, int dispW, int dispH,
-                                          bool animated, int frameCount, int pageCount) {
+std::vector<PropSection> LoadImageDetails(const std::string& path, const DecodedImage& img, int dispW, int dispH) {
+    const std::string& format = img.format;
+    const int frameCount = (int)img.frames.size(), pageCount = img.pageCount;
     std::vector<PropSection> sections;
     Exif ex;
-    if (format == "JPEG" || format == "TIFF") ex.d = exif_data_new_from_file(path.c_str());
+    if (img.raw) {
+        // LibRaw has already read the data of the shot, each brand's in its way: here they come as in any other photo
+        const std::vector<uint8_t> block = pachiri_raw::ExifBlock(*img.raw, dispW, dispH, 1);
+        ex.d = exif_data_new_from_data(block.data(), (unsigned)block.size());
+    } else if (format == "JPEG" || format == "TIFF") ex.d = exif_data_new_from_file(path.c_str());
     else if (format == "HEIC" || format == "AVIF") ex.d = LoadHeifExif(path);
     if (ex.d) ex.order = exif_data_get_byte_order(ex.d);
     double r = 0;
@@ -157,10 +162,11 @@ std::vector<PropSection> LoadImageDetails(const std::string& path, const std::st
         s.rows.push_back({ "Dimensiones", std::to_string(dispW) + " × " + std::to_string(dispH) + " px" });
         double mp = (double)dispW * dispH / 1e6;
         if (mp >= 0.1) s.rows.push_back({ "Megapíxeles", Num(mp, 1) + " MP" });
-        if (animated && frameCount > 1) s.rows.push_back({ "Animación", std::to_string(frameCount) + " fotogramas" });
+        if (img.raw) s.rows.push_back({ "Mostrando", img.developed ? "El RAW revelado" : "El JPG de la cámara" });
+        if (img.animated && frameCount > 1) s.rows.push_back({ "Animación", std::to_string(frameCount) + " fotogramas" });
         if (pageCount > 1) s.rows.push_back({ format == "ICO" ? "Tamaños" : "Páginas", std::to_string(pageCount) });
         double xr = 0, yr = 0;
-        bool hx = ex.Rational(EXIF_TAG_X_RESOLUTION, xr, 0, EXIF_IFD_0), hy = ex.Rational(EXIF_TAG_Y_RESOLUTION, yr, 0, EXIF_IFD_0);
+        bool hx = !img.raw && ex.Rational(EXIF_TAG_X_RESOLUTION, xr, 0, EXIF_IFD_0), hy = !img.raw && ex.Rational(EXIF_TAG_Y_RESOLUTION, yr, 0, EXIF_IFD_0);
         long unit = 2;
         ex.Int(EXIF_TAG_RESOLUTION_UNIT, unit, EXIF_IFD_0);
         const char* u = unit == 3 ? " ppcm" : " ppp";
@@ -169,8 +175,8 @@ std::vector<PropSection> LoadImageDetails(const std::string& path, const std::st
         const char* comp = format == "JPEG" ? "JPEG (con pérdida)" : format == "PNG" ? "PNG (sin pérdida)"
                          : format == "GIF" ? "LZW (sin pérdida)" : format == "HEIC" ? "HEVC" : format == "AVIF" ? "AV1" : nullptr;
         if (comp) s.rows.push_back({ "Compresión", comp });
-        if (ex.Int(EXIF_TAG_COLOR_SPACE, l)) s.rows.push_back({ "Espacio de color", l == 1 ? "sRGB" : l == 2 ? "Adobe RGB" : "Sin calibrar" });
-        if (ex.Int(EXIF_TAG_ORIENTATION, l, EXIF_IFD_0)) {
+        if (!img.raw && ex.Int(EXIF_TAG_COLOR_SPACE, l)) s.rows.push_back({ "Espacio de color", l == 1 ? "sRGB" : l == 2 ? "Adobe RGB" : "Sin calibrar" });
+        if (!img.raw && ex.Int(EXIF_TAG_ORIENTATION, l, EXIF_IFD_0)) {
             const char* o[] = { "", "Normal", "Volteada horizontalmente", "Girada 180°", "Volteada verticalmente",
                                 "Traspuesta", "Girada 90° a la derecha", "Transversa", "Girada 90° a la izquierda" };
             if (l >= 1 && l <= 8) s.rows.push_back({ "Orientación", o[l] });
@@ -209,7 +215,7 @@ std::vector<PropSection> LoadImageDetails(const std::string& path, const std::st
         }
         if (ex.Rational(EXIF_TAG_DIGITAL_ZOOM_RATIO, r) && r > 1.0) s.rows.push_back({ "Zoom digital", Num(r, 1) + "×" });
         ExifEntry* ev = ex.Get(EXIF_TAG_EXIF_VERSION);
-        if (ev && ev->size >= 4) {
+        if (!img.raw && ev && ev->size >= 4) {
             std::string v((const char*)ev->data, 4); // "0232"
             s.rows.push_back({ "Versión EXIF", std::to_string(atoi(v.substr(0, 2).c_str())) + "." + v.substr(2) });
         }
@@ -252,7 +258,13 @@ std::vector<PropSection> LoadImageDetails(const std::string& path, const std::st
         PropSection s{ "ARCHIVO", {} };
         std::filesystem::path p(path);
         s.rows.push_back({ "Nombre", p.filename().string() });
-        s.rows.push_back({ "Tipo", TypeName(format) });
+        std::string type = TypeName(format);
+        if (img.raw) {
+            type = LowerExt(path).substr(1);
+            for (char& c : type) c = (char)toupper((unsigned char)c);
+            type = "Foto RAW (" + type + ")";
+        }
+        s.rows.push_back({ "Tipo", type });
         struct stat st{};
         if (stat(path.c_str(), &st) == 0) {
             s.rows.push_back({ "Tamaño", FormatBytes((unsigned long long)st.st_size) });

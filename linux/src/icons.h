@@ -65,6 +65,14 @@ inline void Thumbs(Renderer& r, float cx, float cy, Color c) {
     r.Line(cx + 2.3f, cy + 1.5f, cx + 2.3f, cy + 6.0f, 1.2f, c);
 }
 
+// Two photos one over the other
+inline void Stack(Renderer& r, float cx, float cy, Color c) {
+    r.StrokeRoundRect(RectF(cx - 6.8f, cy - 2.6f, cx + 3.6f, cy + 6.2f), 1.5f, 1.35f, c);
+    r.Line(cx - 3.2f, cy - 6.0f, cx + 5.6f, cy - 6.0f, 1.35f, c);
+    r.Line(cx + 6.8f, cy - 4.8f, cx + 6.8f, cy + 2.6f, 1.35f, c);
+    r.Line(cx + 5.6f, cy - 6.0f, cx + 6.8f, cy - 4.8f, 1.35f, c);
+}
+
 inline void Delete(Renderer& r, float cx, float cy, Color c) {
     r.Line(cx - 5.5f, cy - 4.0f, cx + 5.5f, cy - 4.0f, 1.4f, c);
     r.Line(cx - 2.2f, cy - 6.2f, cx + 2.2f, cy - 6.2f, 1.4f, c);

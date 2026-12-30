@@ -1,8 +1,13 @@
 #pragma once
 // Image decoding for the Linux version: JPEG (libjpeg-turbo), PNG, WebP (also animated), GIF (animated),
-// TIFF, HEIC/HEIF/AVIF (libheif), BMP and ICO. Output: premultiplied RGBA, EXIF orientation applied.
+// TIFF, HEIC/HEIF/AVIF (libheif), BMP, ICO and camera RAW files (LibRaw). Output: premultiplied RGBA, EXIF orientation
+// applied.
 
+#include "../../shared/raw_files.h"
+
+#include <atomic>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -21,13 +26,25 @@ struct DecodedImage {
     bool hasAlpha = false;
     bool losslessSource = true;  // false for JPEG and lossy WebP
     int orientation = 1;         // EXIF orientation that was applied
-    std::string format;          // "JPEG", "PNG", "WebP", "GIF", "TIFF", "HEIC", "AVIF", "BMP", "ICO"
+    std::string format;          // "JPEG", "PNG", "WebP", "GIF", "TIFF", "HEIC", "AVIF", "BMP", "ICO", "RAW"
     std::string error;           // empty on success
+
+    // RAW files
+    std::shared_ptr<const pachiri_raw::Info> raw; // data of the shot; null for everything else
+    int jpegWidth = 0, jpegHeight = 0; // the JPEG that the camera put inside, upright; 0 if there is none
+    bool jpegIsFull = false;     // it has every pixel of the photo
+    bool developed = false;      // these pixels come from the sensor's data, not from that JPEG
 };
 
-// maxW/maxH > 0: a JPEG may be decoded at a smaller size (never below maxW x maxH) for a fast first view.
+// maxW/maxH > 0: a JPEG may be decoded at a smaller size (never below maxW x maxH) for a fast first view, and a RAW is
+// shown with the JPEG inside it.
 // firstFrameOnly: skip the rest of an animation (thumbnails).
-DecodedImage DecodeImage(const std::string& path, int maxW = 0, int maxH = 0, bool firstFrameOnly = false);
+// develop: a RAW at full size is made from the sensor's data although the JPEG inside is as big. `cancel` stops it.
+DecodedImage DecodeImage(const std::string& path, int maxW = 0, int maxH = 0, bool firstFrameOnly = false,
+                         bool develop = false, const std::atomic<bool>* cancel = nullptr);
+
+// JPEG in memory. orientation 0: the one its EXIF data says
+bool DecodeJpeg(const uint8_t* data, size_t size, int maxW, int maxH, int orientation, DecodedImage& out);
 
 // Box-filter downscale of premultiplied RGBA so it fits in maxW x maxH (keeps aspect ratio).
 void Downscale(const std::vector<uint8_t>& src, int w, int h, int maxW, int maxH,
@@ -35,12 +52,18 @@ void Downscale(const std::vector<uint8_t>& src, int w, int h, int maxW, int maxH
 
 // Lowercase extension with the dot (".jpg")
 std::string LowerExt(const std::string& path);
-bool IsImageExtension(const std::string& ext);
+bool IsImageExtension(const std::string& ext); // without the RAW ones: pachiri_raw::IsRaw
 bool IsVideoExtension(const std::string& ext);
 inline bool IsSupportedMedia(const std::string& path) {
     std::string e = LowerExt(path);
-    return IsImageExtension(e) || IsVideoExtension(e);
+    return IsImageExtension(e) || IsVideoExtension(e) || pachiri_raw::IsRaw(path);
 }
 
 // Reads a whole file; false on error
 bool ReadFileBytes(const std::string& path, std::vector<uint8_t>& out);
+
+// ---- raw_decode.cpp
+bool DecodeRaw(const std::string& path, int maxW, int maxH, bool develop, const std::atomic<bool>* cancel, DecodedImage& out);
+// The JPEG of the camera with every pixel of the photo, and the EXIF orientation it needs. False if there is none, or if
+// its colors are not the usual ones
+bool ReadRawJpeg(const std::string& path, std::vector<uint8_t>& jpeg, int& w, int& h, int& orientation);

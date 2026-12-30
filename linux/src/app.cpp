@@ -33,7 +33,7 @@
 
 namespace fs = std::filesystem;
 
-#define PACHIRI_VERSION "1.0.1"
+#define PACHIRI_VERSION "1.1.0"
 
 namespace {
 
@@ -51,7 +51,7 @@ constexpr float RESIZE_BORDER = 6.0f;
 
 enum class ToolAction {
     None, WinMinimize, WinMaximize, WinClose, Prev, Next, ZoomOut, ZoomReset, ZoomIn, RotateLeft, RotateRight, FlipH,
-    SaveEdit, CropToggle, ThumbsToggle, CheckerToggle, InfoToggle, Fullscreen, Delete, OpenFile,
+    SaveEdit, CropToggle, ThumbsToggle, JoinToggle, CheckerToggle, InfoToggle, Fullscreen, Delete, OpenFile,
     SetupInstall, SetupDefaults, // welcome screen of a copy that is not installed, or has just been
     CropAspectFree, CropAspect1_1, CropAspect16_9, CropAspect4_3, CropSaveCopy, CropOverwrite, CropCancel
 };
@@ -97,6 +97,8 @@ struct DecodeJob {
     uint64_t token = 0;
     int maxW = 0, maxH = 0;
     bool prefetch = false;
+    bool develop = false;     // a RAW, from the data of the sensor: it takes a while
+    int jpegW = 0, jpegH = 0; // and before, the JPEG inside at this size, if it is better than what is on screen
 };
 struct DecodeDone {
     DecodeJob job;
@@ -125,6 +127,11 @@ public:
         }
         cv_.notify_one();
     }
+    // Nothing of what was asked for is wanted any more, not even what is being done
+    void Cancel() {
+        { std::lock_guard<std::mutex> lk(mu_); q_.clear(); cancel_ = true; }
+        cv_.notify_all();
+    }
     std::vector<DecodeDone> Take() {
         std::lock_guard<std::mutex> lk(mu_);
         std::vector<DecodeDone> r;
@@ -142,15 +149,25 @@ private:
                 if (stop_) return;
                 j = q_.front();
                 q_.pop_front();
+                cancel_ = false;
             }
-            auto img = std::make_shared<DecodedImage>(DecodeImage(j.path, j.maxW, j.maxH, false));
-            {
-                std::lock_guard<std::mutex> lk(mu_);
-                if (stop_) return;
-                done_.push_back({ j, img });
+            if (j.develop) {
+                // Meanwhile, the camera's JPEG whole. And whoever is only passing by does not put every core to work
+                if (j.jpegW > 0) Deliver(j, std::make_shared<DecodedImage>(DecodeImage(j.path, j.jpegW, j.jpegH)));
+                std::unique_lock<std::mutex> lk(mu_);
+                if (cv_.wait_for(lk, std::chrono::milliseconds(250), [&] { return stop_ || cancel_; })) continue;
             }
-            Wake();
+            auto img = std::make_shared<DecodedImage>(DecodeImage(j.path, j.maxW, j.maxH, false, j.develop, &cancel_));
+            Deliver(j, img);
         }
+    }
+    void Deliver(const DecodeJob& j, std::shared_ptr<DecodedImage> img) {
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            if (stop_ || cancel_) return;
+            done_.push_back({ j, std::move(img) });
+        }
+        Wake();
     }
     std::thread thread_;
     std::mutex mu_;
@@ -158,6 +175,7 @@ private:
     std::deque<DecodeJob> q_;
     std::vector<DecodeDone> done_;
     bool stop_ = false;
+    std::atomic<bool> cancel_{ false };
 };
 
 } // namespace
@@ -211,6 +229,7 @@ private:
 
     // ---- files
     void OpenPath(const std::string& path);
+    std::vector<std::string> ListFolder(const std::string& file, pachiri_raw::Twins<char>& twins) const;
     void RefreshFolderKeepingCurrent(const std::string& file);
     void LoadCurrentIndex();
     void Navigate(int delta);
@@ -218,7 +237,9 @@ private:
     void UploadImage();
     void ReleaseImage();
     void HandleDecodes();
+    void KeepView(float oldWidth);
     void PrefetchNeighbors();
+    bool ShouldDevelop() const;
     void MaybeRequestFullRes();
     int ComputeHoverKey() const;
     void CopyDetails();
@@ -236,6 +257,7 @@ private:
     void SetCropAspect(float a);
     void ApplyCrop(bool overwrite);
     void ToggleThumbnails();
+    void ToggleJoin();
     void ToggleCheckerboard();
     void ToggleInfo();
     void ToggleFullscreen();
@@ -245,6 +267,7 @@ private:
     void OpenFileDialog();
     void RevealCurrent();
     void ShowToast(const std::string& t);
+    void SayWait(const std::string& t);
     void RequestClose();
 
     // ---- thumbnails
@@ -273,6 +296,7 @@ private:
     void DrawInfoOverlay();
     void DrawToast();
     std::string TopHeaderText() const;
+    std::vector<std::string> HiddenBehind(const std::string& path) const;
     void BuildInfo();
 
     // ---- crop
@@ -318,6 +342,7 @@ private:
 
     // files
     std::vector<std::string> files_;
+    pachiri_raw::Twins<char> twins_; // photos that are twice in the folder: RAW and JPG
     size_t index_ = 0;
     int navDir_ = 1;
     StripContext stripContext_ = StripContext::Photo;
@@ -333,9 +358,11 @@ private:
     std::string loadError_;
     std::string pendingPath_;     // image being decoded to be shown
     uint64_t token_ = 0;
-    bool fullResRequested_ = false;
+    bool jpegRequested_ = false, fullResRequested_ = false; // of the image on screen: the whole JPEG of a RAW, and full size
     std::list<std::pair<std::string, std::shared_ptr<DecodedImage>>> cache_; // prefetched images
-    Decoder decoder_;
+    std::pair<std::string, std::shared_ptr<DecodedImage>> kept_; // the other half of a RAW + JPG, at full size
+    bool keepView_ = false;                                      // the next image goes in the place of this one
+    Decoder decoder_, fullDecoder_;                              // for the first view, and for full size
 
     // view
     float zoom_ = 1.0f, zoomTarget_ = 1.0f, zoomAnchorX_ = 0, zoomAnchorY_ = 0;
@@ -447,6 +474,7 @@ bool App::Init(const std::string& initialFile, bool justInstalled, std::string& 
     for (int i = 0; i < 12; ++i) cursors_[i] = SDL_CreateSystemCursor(ids[i]);
 
     decoder_.Start();
+    fullDecoder_.Start();
     thumbs_.Start([] { Wake(); });
     SDL_StartTextInput(win_);
     SDL_StopTextInput(win_);
@@ -464,8 +492,10 @@ void App::Shutdown() {
     if (setupThread_.joinable()) setupThread_.join(); // closed while installing: let it finish
     SaveWindowState();
     CloseVideo();
+    fullDecoder_.Cancel();
     thumbs_.Stop();
     decoder_.Stop();
+    fullDecoder_.Stop();
     ClearThumbs();
     ReleaseImage();
     for (auto* c : cursors_) if (c) SDL_DestroyCursor(c);
@@ -632,17 +662,31 @@ void App::SetZoom100() {
 // ================================================================================================
 // Files and loading
 // ================================================================================================
+// The files of the folder where `file` is, with each photo once if the user wants RAW and JPG together
+std::vector<std::string> App::ListFolder(const std::string& file, pachiri_raw::Twins<char>& twins) const {
+    std::vector<std::string> files = ListFolderMedia(file);
+    twins.Find(files, [](const std::string& f) { return IsImageExtension(LowerExt(f)); });
+    if (settings_.joinPairs) twins.Join(files, file);
+    return files;
+}
+
+// The files that are not in the list because the one shown stands for them
+std::vector<std::string> App::HiddenBehind(const std::string& path) const {
+    return settings_.joinPairs ? twins_.Others(path) : std::vector<std::string>();
+}
+
 void App::OpenPath(const std::string& pathIn) {
     std::error_code ec;
     std::string path = fs::absolute(pathIn, ec).lexically_normal().string();
     if (fs::is_directory(path, ec)) {
         // A folder: open its first file
-        std::vector<std::string> list = ListFolderMedia(path + "/x");
+        pachiri_raw::Twins<char> twins;
+        std::vector<std::string> list = ListFolder(path + "/x", twins);
         if (list.empty()) { ShowToast("Esta carpeta no tiene fotos ni vídeos"); return; }
         path = list.front();
     }
     stripContext_ = StripContext::Opened;
-    files_ = ListFolderMedia(path);
+    files_ = ListFolder(path, twins_);
     auto it = std::find(files_.begin(), files_.end(), path);
     if (it == files_.end()) { files_.insert(files_.begin(), path); index_ = 0; }
     else index_ = (size_t)(it - files_.begin());
@@ -657,7 +701,7 @@ void App::OpenPath(const std::string& pathIn) {
 
 void App::RefreshFolderKeepingCurrent(const std::string& file) {
     if (file.empty()) return;
-    files_ = ListFolderMedia(file);
+    files_ = ListFolder(file, twins_);
     auto it = std::find(files_.begin(), files_.end(), file);
     if (it != files_.end()) index_ = (size_t)(it - files_.begin());
     else if (index_ >= files_.size() && !files_.empty()) index_ = files_.size() - 1;
@@ -679,9 +723,16 @@ void App::Navigate(int delta) {
 void App::LoadCurrentIndex() {
     if (files_.empty() || index_ >= files_.size()) return;
     const std::string& path = files_[index_];
+    fullDecoder_.Cancel();
     if (cropMode_) { cropMode_ = false; cropDragging_ = CropHandle::None; UpdateCursor(); }
     CenterThumbStripOnCurrent();
     RequestVisibleThumbnails();
+    // From a RAW to its JPG and back, to compare them: same place and zoom, and at full size at once
+    const bool sameShot = HasImage() && path != imgPath_ && twins_.Same(path, imgPath_);
+    keepView_ = sameShot && rotationSteps_ == 0 && !flipH_;
+    const std::shared_ptr<DecodedImage> ready = kept_.first == path ? kept_.second : nullptr;
+    kept_ = {};
+    if (sameShot && !img_->scaled) kept_ = { imgPath_, img_ };
     if (IsVideoExtension(LowerExt(path))) { LoadVideoCurrent(path, 0.0); return; }
     if (VideoActive()) CloseVideo();
     stripContext_ = StripContext::Photo;
@@ -689,6 +740,7 @@ void App::LoadCurrentIndex() {
     flipH_ = false;
     infoBuilt_ = false;
     infoScrollY_ = 0;
+    if (ready) { ShowDecoded(path, ready); return; }
     // Prefetched?
     for (auto it = cache_.begin(); it != cache_.end(); ++it) {
         if (it->first == path) {
@@ -707,6 +759,8 @@ void App::LoadCurrentIndex() {
 void App::ShowDecoded(const std::string& path, std::shared_ptr<DecodedImage> img) {
     pendingPath_.clear();
     bool samePath = (path == imgPath_);
+    float oldW = 0, oldH = 0;
+    DisplayedImageSize(oldW, oldH);
     ReleaseImage();
     imgPath_ = path;
     img_ = img;
@@ -718,13 +772,27 @@ void App::ShowDecoded(const std::string& path, std::shared_ptr<DecodedImage> img
         UploadImage();
         if (img_->animated && img_->frames.size() > 1) nextFrameAt_ = SDL_GetTicks() + std::max(20, img_->frames[0].delayMs);
     }
-    if (!samePath) ResetViewFit();
-    else ClampPan();
-    fullResRequested_ = !(img_ && img_->scaled);
+    if (samePath) ClampPan();
+    else if (keepView_ && !loadFailed_) KeepView(oldW);
+    else ResetViewFit();
+    keepView_ = false;
+    jpegRequested_ = fullResRequested_ = false;
     infoBuilt_ = false;
     SDL_SetWindowTitle(win_, (fs::path(path).filename().string() + " — Pachiri").c_str());
     PrefetchNeighbors();
     dirty_ = true;
+}
+
+// The image has been changed for another version of the same photo: it stays where it was on screen, with its size
+void App::KeepView(float oldWidth) {
+    float w = 0, h = 0;
+    DisplayedImageSize(w, h);
+    const float k = oldWidth > 0 && w > 0 ? oldWidth / w : 1.0f;
+    for (RectF* c : { &cropRect_, &cropStartRect_ }) *c = RectF(c->l / k, c->t / k, c->r / k, c->b / k);
+    if (fitMode_ && !zoomAnim_) { ResetViewFit(); return; }
+    zoom_ *= k;
+    zoomTarget_ *= k;
+    ClampPan();
 }
 
 void App::UploadImage() {
@@ -763,6 +831,20 @@ void App::PrefetchNeighbors() {
 }
 
 void App::HandleDecodes() {
+    for (auto& d : fullDecoder_.Take()) {
+        // Full-size version of the image on screen: swap it in, keeping zoom and position
+        if (d.job.token != token_ || d.job.path != imgPath_ || !HasImage() || !d.img || !d.img->error.empty()) continue;
+        int frame = (int)frame_;
+        float oldW = 0, oldH = 0;
+        DisplayedImageSize(oldW, oldH);
+        r_.DestroyTexture(tex_);
+        img_ = d.img;
+        UploadImage();
+        frame_ = std::min<size_t>(frame, img_->frames.size() - 1);
+        KeepView(oldW);
+        infoBuilt_ = false;
+        dirty_ = true;
+    }
     for (auto& d : decoder_.Take()) {
         if (d.job.prefetch) {
             cache_.push_front({ d.job.path, d.img });
@@ -770,17 +852,6 @@ void App::HandleDecodes() {
             continue;
         }
         if (d.job.token != token_) continue;
-        if (d.job.maxW == 0) {
-            // Full-size version of the image on screen: swap it in, keeping zoom and position
-            if (d.job.path != imgPath_ || !d.img || !d.img->error.empty()) continue;
-            int frame = (int)frame_;
-            r_.DestroyTexture(tex_);
-            img_ = d.img;
-            UploadImage();
-            frame_ = std::min<size_t>(frame, img_->frames.size() - 1);
-            dirty_ = true;
-            continue;
-        }
         if (d.job.path == pendingPath_) {
             cache_.remove_if([&](const auto& c) { return c.first == d.job.path; });
             cache_.push_front({ d.job.path, d.img });
@@ -821,6 +892,7 @@ void App::LoadVideoCurrent(const std::string& path, double startAt) {
     if (stripContext_ == StripContext::Photo) videoStrip_ = settings_.showThumbnails;
     else if (stripContext_ == StripContext::Opened) videoStrip_ = false;
     stripContext_ = StripContext::Video;
+    fullDecoder_.Cancel();
     ReleaseImage();
     imgPath_.clear();
     pendingPath_.clear();
@@ -859,6 +931,12 @@ void App::ShowToast(const std::string& t) {
     dirty_ = true;
 }
 
+// For what makes the window wait: it says so before starting
+void App::SayWait(const std::string& t) {
+    ShowToast(t);
+    Render();
+}
+
 void App::RotateBy(int d) {
     if (!HasImage()) return;
     if (cropMode_) ExitCropMode();
@@ -884,6 +962,10 @@ bool App::DoSave(bool overwrite, bool withCrop) {
     req.flipH = flipH_;
     req.pageCount = img_->pageCount;
     req.animated = img_->animated;
+    if (img_->raw) {
+        req.raw = img_->raw;
+        if (!img_->scaled) req.pixels = img_; // what is on screen, without developing it again
+    }
     if (withCrop) {
         float iw, ih;
         DisplayedImageSize(iw, ih);
@@ -895,7 +977,7 @@ bool App::DoSave(bool overwrite, bool withCrop) {
     }
     if (!req.hasCrop && rotationSteps_ == 0 && !flipH_) { ShowToast("No hay cambios que guardar"); return false; }
     SaveAnalysis an = AnalyzeSave(req);
-    if (overwrite && !an.convertedToPng && !an.lossText.empty()) {
+    if (overwrite && !an.onlyCopy && !an.lossText.empty()) {
         SDL_MessageBoxButtonData btns[] = {
             { SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Cancelar" },
             { 0, 2, "Sobrescribir igualmente" },
@@ -908,10 +990,11 @@ bool App::DoSave(bool overwrite, bool withCrop) {
         if (pressed == 1) overwrite = false;
     }
     req.overwrite = overwrite;
+    if (img_->raw && !req.pixels && !img_->jpegIsFull) SayWait("Revelando el RAW…");
     SaveResult sr = SaveImageEdit(req);
     if (!sr.ok) { ShowToast(sr.error.empty() ? "No se pudo guardar" : sr.error); return false; }
     std::string name = fs::path(sr.savedPath).filename().string();
-    if (overwrite && !sr.convertedToPng) {
+    if (overwrite && !an.onlyCopy) {
         rotationSteps_ = 0;
         flipH_ = false;
         // Forget every cached version of the file and reload it
@@ -926,7 +1009,7 @@ bool App::DoSave(bool overwrite, bool withCrop) {
     } else {
         std::string cur = imgPath_;
         RefreshFolderKeepingCurrent(cur);
-        ShowToast(sr.convertedToPng ? "Este formato no se puede reescribir: guardado como " + name : "Copia guardada: " + name);
+        ShowToast((req.raw ? "El RAW no se toca: guardado como " : an.onlyCopy ? "Este formato no se puede reescribir: guardado como " : "Copia guardada: ") + name);
     }
     dirty_ = true;
     return true;
@@ -989,6 +1072,17 @@ void App::ToggleThumbnails() {
     ShowToast(settings_.showThumbnails ? "Miniaturas activadas" : "Miniaturas ocultas");
 }
 
+void App::ToggleJoin() {
+    if (!twins_.Any() || files_.empty()) return;
+    settings_.joinPairs = !settings_.joinPairs;
+    settings_.Save();
+    const std::string current = files_[index_];
+    RefreshFolderKeepingCurrent(current);
+    CenterThumbStripOnCurrent();
+    RequestVisibleThumbnails();
+    ShowToast(settings_.joinPairs ? "RAW y JPG juntos: cada foto sale una vez" : "RAW y JPG por separado");
+}
+
 void App::ToggleCheckerboard() {
     settings_.showCheckerboard = !settings_.showCheckerboard;
     settings_.Save();
@@ -1028,6 +1122,7 @@ void App::CopyImageToClipboard() {
     if (!HasImage()) return;
     // Full-size pixels of the current frame, as shown (rotation and flip applied)
     std::shared_ptr<DecodedImage> src = img_;
+    if (img_->scaled && img_->raw && !img_->jpegIsFull) SayWait("Revelando el RAW…");
     if (img_->scaled) src = std::make_shared<DecodedImage>(DecodeImage(imgPath_, 0, 0, true));
     if (!src || src->frames.empty()) { ShowToast("No se pudo copiar la imagen"); return; }
     const auto& f = src->frames[std::min(frame_, src->frames.size() - 1)].rgba;
@@ -1057,11 +1152,20 @@ void App::DeleteCurrent() {
     double resumeAt = wasVideo ? video_->Position() : 0.0;
     if (wasVideo) CloseVideo();
     std::string err;
+    const std::vector<std::string> behind = HiddenBehind(path);
     if (!Platform::MoveToTrash(path, err)) {
         if (wasVideo) LoadVideoCurrent(path, resumeAt);
         ShowToast(err.empty() ? "No se pudo borrar el archivo" : err);
         return;
     }
+    // RAW and JPG together are one photo: they go together
+    std::string left;
+    for (const std::string& f : behind) {
+        if (!Platform::MoveToTrash(f, err)) left = fs::path(f).filename().string();
+        twins_.Remove(f);
+    }
+    twins_.Remove(path);
+    kept_ = {};
     cache_.remove_if([&](const auto& c) { return c.first == path; });
     files_.erase(files_.begin() + index_);
     if (index_ >= files_.size() && !files_.empty()) index_ = files_.size() - 1;
@@ -1069,6 +1173,7 @@ void App::DeleteCurrent() {
     thumbs_.Reset(thumbGen_);
     ClearThumbs();
     if (files_.empty()) {
+        fullDecoder_.Cancel();
         ReleaseImage();
         imgPath_.clear();
         loadFailed_ = false;
@@ -1078,13 +1183,16 @@ void App::DeleteCurrent() {
         LoadCurrentIndex();
         RequestVisibleThumbnails();
     }
-    ShowToast("Enviado a la Papelera");
+    ShowToast(!left.empty() ? "No se pudo borrar " + left : behind.empty() ? "Enviado a la Papelera" : "RAW y JPG enviados a la Papelera");
 }
 
 void App::OpenFileDialog() {
-    static const SDL_DialogFileFilter filters[] = {
-        { "Fotos y vídeos", "jpg;jpeg;jfif;jpe;png;webp;gif;bmp;dib;tif;tiff;ico;heic;heif;avif;mp4;m4v;mov;mkv;webm;avi;wmv;asf;flv;f4v;mpg;mpeg;m2v;ts;m2ts;mts;3gp;3g2;ogv;vob;divx" },
-        { "Todos los archivos", "*" } };
+    static const std::string known = [] {
+        std::string s = "jpg;jpeg;jfif;jpe;png;webp;gif;bmp;dib;tif;tiff;ico;heic;heif;avif;mp4;m4v;mov;mkv;webm;avi;wmv;asf;flv;f4v;mpg;mpeg;m2v;ts;m2ts;mts;3gp;3g2;ogv;vob;divx";
+        for (const char* raw : pachiri_raw::kExtensions) s += std::string(";") + (raw + 1);
+        return s;
+    }();
+    static const SDL_DialogFileFilter filters[] = { { "Fotos y vídeos", known.c_str() }, { "Todos los archivos", "*" } };
     std::string dir = !imgPath_.empty() ? fs::path(imgPath_).parent_path().string()
                     : (VideoActive() ? fs::path(video_->Path()).parent_path().string() : std::string());
     SDL_ShowOpenFileDialog(DialogCallback, (void*)(intptr_t)DialogOpen, win_, filters, 2, dir.empty() ? nullptr : dir.c_str(), false);
@@ -1112,6 +1220,7 @@ void App::ExecuteAction(ToolAction a) {
     case ToolAction::SaveEdit: if (!cropMode_) DoSave(true, false); break;
     case ToolAction::CropToggle: if (cropMode_) ExitCropMode(); else EnterCropMode(); break;
     case ToolAction::ThumbsToggle: ToggleThumbnails(); break;
+    case ToolAction::JoinToggle: ToggleJoin(); break;
     case ToolAction::CheckerToggle: ToggleCheckerboard(); break;
     case ToolAction::InfoToggle: ToggleInfo(); break;
     case ToolAction::Fullscreen: ToggleFullscreen(); break;
@@ -1213,9 +1322,18 @@ bool App::HitTestThumbStrip(float x, float y, size_t& idx) const {
 // ================================================================================================
 // Drawing
 // ================================================================================================
+// "NEF", to be shown
+static std::string UpperExt(const std::string& path) {
+    std::string e = LowerExt(path);
+    if (!e.empty()) e.erase(0, 1);
+    for (char& c : e) c = (char)toupper((unsigned char)c);
+    return e == "JPEG" ? "JPG" : e;
+}
+
 std::string App::TopHeaderText() const {
     if (imgPath_.empty()) return "Pachiri";
     std::string t = fs::path(imgPath_).filename().string();
+    for (const std::string& f : HiddenBehind(imgPath_)) t += " + " + UpperExt(f);
     if (!HasImage()) {
         if (files_.size() > 1) t += "   ·   " + std::to_string(index_ + 1) + " / " + std::to_string(files_.size());
         return t;
@@ -1324,7 +1442,7 @@ void App::BuildButtons() {
         add(ToolAction::CropAspect4_3, "4:3", 42.0f, std::fabs(cropAspect_ - 4.0f / 3.0f) < 0.01f, false);
         add(ToolAction::None, "|", 10.0f, false, false);
         add(ToolAction::CropSaveCopy, "Guardar copia", 114.0f, false, true);
-        add(ToolAction::CropOverwrite, "Sobrescribir", 104.0f, false, false);
+        if (!img_->raw) add(ToolAction::CropOverwrite, "Sobrescribir", 104.0f, false, false);
         add(ToolAction::CropCancel, "Cancelar", 78.0f, false, false);
         layout(its, ws, H() - 36.0f, 46.0f, 6.0f, 12.0f);
         return;
@@ -1346,15 +1464,17 @@ void App::BuildButtons() {
     add(item(ToolAction::RotateLeft, "", "Rotar izquierda 90° (L)"), btnS);
     add(item(ToolAction::RotateRight, "", "Rotar derecha 90° (R)"), btnS);
     add(item(ToolAction::FlipH, "", "Voltear horizontal (H)", flipH_), btnS);
-    if (hasEdit) { UiButton s = item(ToolAction::SaveEdit, "Guardar", "Guardar rotación en archivo (Ctrl+S)"); s.primary = true; add(s, 68.0f); }
+    if (hasEdit) { UiButton s = item(ToolAction::SaveEdit, "Guardar", img_->raw ? "Guardar una copia en JPG (Ctrl+S)" : "Guardar rotación en archivo (Ctrl+S)"); s.primary = true; add(s, 68.0f); }
     add(item(ToolAction::None, "|", ""), 9.0f);
     add(item(ToolAction::CropToggle, "", "Recorte rápido (C)", cropMode_), btnS);
     if (multi) add(item(ToolAction::ThumbsToggle, "", "Barra de miniaturas (B)", settings_.showThumbnails), btnS);
+    if (twins_.Any()) add(item(ToolAction::JoinToggle, "", settings_.joinPairs ? "Separar los RAW de sus JPG (J)" : "Juntar cada RAW con su JPG (J)", settings_.joinPairs), btnS);
     add(item(ToolAction::CheckerToggle, "", "Fondo transparencia (T)", settings_.showCheckerboard), btnS);
     add(item(ToolAction::InfoToggle, "", "Información (I)", settings_.showInfo), btnS);
     add(item(ToolAction::Fullscreen, "", "Pantalla completa (F)", (SDL_GetWindowFlags(win_) & SDL_WINDOW_FULLSCREEN) != 0), btnS);
     add(item(ToolAction::None, "|", ""), 9.0f);
-    UiButton del = item(ToolAction::Delete, "", "Enviar a la Papelera (Supr)"); del.danger = true;
+    UiButton del = item(ToolAction::Delete, "", HiddenBehind(imgPath_).empty() ? "Enviar a la Papelera (Supr)" : "Enviar el RAW y el JPG a la Papelera (Supr)");
+    del.danger = true;
     add(del, btnS);
     layout(its, ws, yC, barH, gap, padX);
 }
@@ -1374,6 +1494,7 @@ void App::DrawIcon(ToolAction a, const RectF& rc, Color c) {
     case ToolAction::FlipH: Icons::FlipH(r_, cx, cy, c); break;
     case ToolAction::CropToggle: Icons::Crop(r_, cx, cy, c); break;
     case ToolAction::ThumbsToggle: Icons::Thumbs(r_, cx, cy, c); break;
+    case ToolAction::JoinToggle: Icons::Stack(r_, cx, cy, c); break;
     case ToolAction::CheckerToggle: Icons::Checker(r_, cx, cy, c); break;
     case ToolAction::InfoToggle: Icons::Info(r_, cx, cy, c); break;
     case ToolAction::Fullscreen: Icons::Fullscreen(r_, cx, cy, false, c); break;
@@ -1431,12 +1552,30 @@ void App::Render() {
     MaybeRequestFullRes();
 }
 
+// A RAW is developed when the JPEG inside does not have all its pixels, and also when its JPG is in the folder: the two
+// are there to be compared, and that JPEG is the same picture again
+bool App::ShouldDevelop() const {
+    return img_ && img_->raw && (!img_->jpegIsFull || !twins_.Others(imgPath_).empty());
+}
+
 void App::MaybeRequestFullRes() {
-    if (!img_ || !img_->scaled || fullResRequested_ || imgPath_.empty() || img_->width <= 0) return;
-    float screenPxPerImgPx = PhysZoom() * ((float)img_->fullWidth / (float)img_->width);
-    if (screenPxPerImgPx > 1.02f) {
+    if (!img_ || fullResRequested_ || imgPath_.empty() || img_->width <= 0) return;
+    const bool develop = ShouldDevelop();
+    if (develop ? img_->developed && !img_->scaled : !img_->scaled) return; // there is nothing better
+    const float needed = PhysZoom() * (float)img_->fullWidth; // pixels of the screen that the whole width takes
+    DecodeJob job{ imgPath_, token_, 0, 0, false, develop };
+    if (develop && !img_->developed && !jpegRequested_ && img_->width < img_->jpegWidth) {
+        job.jpegW = img_->jpegWidth;
+        job.jpegH = img_->jpegHeight;
+    }
+    if (develop ? needed > 1.1f * (float)std::max(img_->width, img_->jpegWidth) || (img_->jpegIsFull && PhysZoom() > 0.6f)
+                : needed > 1.02f * (float)img_->width) {
         fullResRequested_ = true;
-        decoder_.Submit({ imgPath_, token_, 0, 0, false });
+        fullDecoder_.Submit(job);
+    } else if (job.jpegW > 0 && needed > 1.02f * (float)img_->width) {
+        // A RAW that does not have to be developed yet: its JPEG has more than what was needed for the first view
+        fullDecoder_.Submit({ imgPath_, token_, job.jpegW, job.jpegH });
+        jpegRequested_ = true;
     }
 }
 
@@ -1728,6 +1867,15 @@ void App::DrawThumbnailStrip() {
             PlaceCorners(dst, rot, fl, c);
             r_.DrawTexture(t, c, sel ? 1.0f : (hov ? 0.92f : 0.72f), Renderer::Filter::Smooth);
         }
+        const bool raw = pachiri_raw::IsRaw(files_[i]);
+        const std::vector<std::string> behind = HiddenBehind(files_[i]);
+        if (raw || !behind.empty()) {
+            const std::string tag = behind.empty() ? "RAW" : "RAW+" + UpperExt(raw ? behind.front() : files_[i]);
+            const float w = r_.TextWidth(Font::Badge, tag) + 8.0f;
+            const RectF rc(slot.r - w - 3.0f, slot.b - 16.0f, slot.r - 3.0f, slot.b - 3.0f);
+            r_.FillRoundRect(rc, 3.0f, Color(0.0f, 0.0f, 0.0f, 0.72f));
+            r_.Text(Font::Badge, tag, rc, Palette::TextPrimary());
+        }
         if (sel) r_.StrokeRoundRect(slot, 5.0f, 2.0f, Palette::PrimaryFill());
         else if (hov) r_.StrokeRoundRect(slot, 5.0f, 1.2f, Palette::TextMuted());
         else r_.StrokeRoundRect(slot, 5.0f, 1.0f, Palette::BorderSubtle());
@@ -1742,7 +1890,7 @@ void App::BuildInfo() {
     if (!HasImage() || imgPath_.empty()) return;
     float iw, ih;
     DisplayedImageSize(iw, ih);
-    info_ = LoadImageDetails(imgPath_, img_->format, (int)iw, (int)ih, img_->animated, (int)img_->frames.size(), img_->pageCount);
+    info_ = LoadImageDetails(imgPath_, *img_, (int)iw, (int)ih);
     const float valW = 368.0f - 14.0f * 2.0f - 132.0f - 14.0f;
     float contentH = 8.0f;
     for (size_t s = 0; s < info_.size(); ++s) {
@@ -2188,6 +2336,7 @@ void App::OnKey(const SDL_KeyboardEvent& k) {
     case SDLK_H: ToggleFlipH(); break;
     case SDLK_C: if (ctrl) CopyImageToClipboard(); else EnterCropMode(); break;
     case SDLK_B: ToggleThumbnails(); break;
+    case SDLK_J: ToggleJoin(); break;
     case SDLK_T: ToggleCheckerboard(); break;
     case SDLK_I: ToggleInfo(); break;
     case SDLK_F: case SDLK_F11: ToggleFullscreen(); break;

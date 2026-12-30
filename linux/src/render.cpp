@@ -165,6 +165,7 @@ const FontDef kFonts[(int)Font::Count] = {
     { "Inter-SemiBold.ttf", 12.5f },   // TopTitle
     { "Inter-Regular.ttf",  11.5f },   // Small
     { "Inter-SemiBold.ttf", 10.0f },   // Section
+    { "Inter-SemiBold.ttf",  8.5f },   // Badge
     { "Inter-Light.ttf",    28.0f },   // Title
     { "Inter-Regular.ttf",  12.5f },   // Time (digits drawn with a fixed width)
 };

@@ -56,7 +56,7 @@ namespace Palette {
     constexpr Color Shadow()       { return Color(0.0f, 0.0f, 0.0f, 0.44f); }
 }
 
-enum class Font { Ui, UiBold, TopTitle, Small, Section, Title, Time, Count };
+enum class Font { Ui, UiBold, TopTitle, Small, Section, Badge, Title, Time, Count };
 enum class HAlign { Left, Center, Right };
 enum class VAlign { Top, Center };
 

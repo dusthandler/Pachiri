@@ -109,7 +109,7 @@ fs::path MakeCopyPath(const fs::path& orig, const std::string& ext, bool cropped
 
 // Straight (not premultiplied) RGBA, transformed and cropped
 bool RenderPixels(const SaveRequest& req, std::vector<uint8_t>& out, int& w, int& h, bool& alpha, std::string& err) {
-    DecodedImage d = DecodeImage(req.path, 0, 0, true);
+    DecodedImage d = req.pixels ? *req.pixels : DecodeImage(req.path, 0, 0, true);
     if (!d.error.empty() || d.frames.empty()) { err = d.error.empty() ? "No se pudo leer la imagen" : d.error; return false; }
     std::vector<uint8_t> px = std::move(d.frames[0].rgba);
     w = d.width; h = d.height;
@@ -233,12 +233,12 @@ bool WriteTiff(const std::string& path, const std::vector<uint8_t>& px, int w, i
     return true;
 }
 
-enum class Kind { Jpeg, Png, Bmp, Tiff, Webp, PngCopy };
+enum class Kind { Jpeg, Png, Bmp, Tiff, Webp, PngCopy, RawCopy };
+bool OnlyCopy(Kind k) { return k == Kind::PngCopy || k == Kind::RawCopy; }
 
 Kind KindFor(const SaveRequest& req) {
+    if (req.raw) return Kind::RawCopy;
     if (req.animated) return Kind::PngCopy; // never destroy an animation
-    // Camera RAW files (.nef, .dng...) are TIFF inside: writing one back would replace the photo by its thumbnail
-    if (!IsImageExtension(LowerExt(req.path))) return Kind::PngCopy;
     if (req.format == "JPEG") return Kind::Jpeg;
     if (req.format == "PNG") return Kind::Png;
     if (req.format == "BMP") return Kind::Bmp;
@@ -252,7 +252,7 @@ Kind KindFor(const SaveRequest& req) {
 SaveAnalysis AnalyzeSave(const SaveRequest& req) {
     SaveAnalysis a;
     Kind k = KindFor(req);
-    a.convertedToPng = k == Kind::PngCopy;
+    a.onlyCopy = OnlyCopy(k);
     std::string losses;
     if (k == Kind::Jpeg) {
         std::vector<uint8_t> bytes;
@@ -279,10 +279,9 @@ SaveResult SaveImageEdit(const SaveRequest& req) {
     SaveResult res;
     Kind k = KindFor(req);
     fs::path orig(req.path);
-    bool overwrite = req.overwrite && k != Kind::PngCopy;
-    std::string ext = k == Kind::PngCopy ? ".png" : orig.extension().string();
+    bool overwrite = req.overwrite && !OnlyCopy(k);
+    std::string ext = k == Kind::PngCopy ? ".png" : k == Kind::RawCopy ? ".jpg" : orig.extension().string();
     std::string target = overwrite ? req.path : MakeCopyPath(orig, ext, req.hasCrop).string();
-    res.convertedToPng = k == Kind::PngCopy;
 
     // JPEG rotate/flip without crop: change only the EXIF orientation (lossless and instant)
     if (k == Kind::Jpeg && !req.hasCrop) {
@@ -312,6 +311,20 @@ SaveResult SaveImageEdit(const SaveRequest& req) {
     std::vector<uint8_t> px;
     int w = 0, h = 0;
     bool alpha = false;
+
+    // RAW only turned, and seen through the camera's JPEG: the copy is that same JPEG, with nothing lost
+    if (k == Kind::RawCopy && !req.hasCrop && !(req.pixels && req.pixels->developed)) {
+        std::vector<uint8_t> jpeg;
+        int o = 1;
+        if (ReadRawJpeg(req.path, jpeg, w, h, o)) {
+            o = ExifFromD4(Compose(kExif[o], D4{ ((req.rotationSteps % 4) + 4) % 4, req.flipH }));
+            if (!WriteFileAtomic(target, pachiri_raw::WithExif(jpeg.data(), jpeg.size(), pachiri_raw::ExifBlock(*req.raw, w, h, o)), res.error)) return res;
+            res.ok = res.lossless = true;
+            res.savedPath = target;
+            return res;
+        }
+    }
+
     if (!RenderPixels(req, px, w, h, alpha, res.error)) return res;
     std::vector<uint8_t> data;
     bool ok = false;
@@ -334,6 +347,10 @@ SaveResult SaveImageEdit(const SaveRequest& req) {
         }
         break;
     }
+    case Kind::RawCopy:
+        ok = EncodeJpeg(px, w, h, data);
+        if (ok) data = pachiri_raw::WithExif(data.data(), data.size(), pachiri_raw::ExifBlock(*req.raw, w, h, 1));
+        break;
     case Kind::Png: case Kind::PngCopy: ok = EncodePng(px, w, h, alpha, data); break;
     case Kind::Bmp: ok = EncodeBmp(px, w, h, alpha, data); break;
     case Kind::Webp: {

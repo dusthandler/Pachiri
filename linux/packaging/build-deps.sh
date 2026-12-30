@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds the libraries that go in the portable Linux download and are not (or not suitably) in the distributions:
-# SDL3, and the video engine: FFmpeg and libmpv with only what a player
-# needs (decoders, demuxers, hardware decoding; no encoders, network or extras). The distributions' builds pull
+# SDL3; LibRaw, because each version knows more cameras; and the video engine: FFmpeg and libmpv with only what a
+# player needs (decoders, demuxers, hardware decoding; no encoders, network or extras). The distributions' builds pull
 # in ~200 libraries (encoders, speech synthesis, Blu-ray, Samba…); these need a few dozen.
 #
 # Installs into $PREFIX (default /opt/pachiri-deps). Then build Pachiri against it:
@@ -11,12 +11,13 @@
 #   nasm meson libplacebo-dev libass-dev libva-dev libdav1d-dev libffmpeg-nvenc-dev
 #   libpulse-dev libasound2-dev libuchardet-dev liblcms2-dev libx11-dev libxss-dev libxrandr-dev
 #   libxinerama-dev wayland-protocols libwayland-dev libxkbcommon-dev libegl-dev libdrm-dev libgbm-dev
-#   libdisplay-info-dev zlib1g-dev libbz2-dev
+#   libdisplay-info-dev zlib1g-dev libbz2-dev autoconf automake libtool libjpeg-dev
 set -euo pipefail
 
 PREFIX="${PREFIX:-/opt/pachiri-deps}"
 SRC="${SRC:-$HOME/pachiri-deps-src}"
 SDL_TAG=release-3.4.22
+LIBRAW_TAG=0.22.3
 FFMPEG_TAG=n7.1.1
 MPV_TAG=v0.40.0
 JOBS="$(nproc)"
@@ -24,6 +25,7 @@ JOBS="$(nproc)"
 mkdir -p "$SRC"
 cd "$SRC"
 [ -d SDL ] || git clone --depth 1 --branch "$SDL_TAG" https://github.com/libsdl-org/SDL.git SDL
+[ -d LibRaw ] || git clone --depth 1 --branch "$LIBRAW_TAG" https://github.com/LibRaw/LibRaw.git LibRaw
 [ -d ffmpeg ] || git clone --depth 1 --branch "$FFMPEG_TAG" https://github.com/FFmpeg/FFmpeg.git ffmpeg
 [ -d mpv ] || git clone --depth 1 --branch "$MPV_TAG" https://github.com/mpv-player/mpv.git mpv
 
@@ -32,6 +34,14 @@ cmake -S "$SRC/SDL" -B "$SRC/SDL/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCM
     -DCMAKE_INSTALL_LIBDIR=lib -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
 cmake --build "$SRC/SDL/build"
 cmake --install "$SRC/SDL/build"
+
+# ---------------------------------------------------------------------------------------------------- LibRaw
+cd "$SRC/LibRaw"
+[ -x configure ] || autoreconf --install
+./configure --prefix="$PREFIX" --enable-shared --disable-static --disable-examples --enable-openmp \
+    --enable-jpeg --enable-zlib --disable-lcms
+make -j"$JOBS"
+make install-strip
 
 # ---------------------------------------------------------------------------------------------------- FFmpeg
 cd "$SRC/ffmpeg"
@@ -69,4 +79,4 @@ meson setup build --prefix="$PREFIX" --libdir=lib --buildtype=release \
     -Dmanpage-build=disabled -Dhtml-build=disabled -Dpdf-build=disabled
 meson compile -C build
 meson install -C build
-echo "Listo: FFmpeg $FFMPEG_TAG y libmpv $MPV_TAG en $PREFIX"
+echo "Listo: LibRaw $LIBRAW_TAG, FFmpeg $FFMPEG_TAG y libmpv $MPV_TAG en $PREFIX"

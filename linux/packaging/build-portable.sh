@@ -2,7 +2,8 @@
 # Builds the portable Linux download: a Pachiri/ folder with the program and every library it needs, packed as
 # Pachiri-<version>-linux-x86_64.tar.gz. Unpack and open "pachiri": it works from there, and it can install itself.
 #
-# The video libraries (libmpv, FFmpeg) go in the folder too, but Pachiri loads them only when a video is opened.
+# The video libraries (libmpv, FFmpeg) and LibRaw go in the folder too, but Pachiri loads them only when a video or a RAW
+# photo is opened.
 # Built on Ubuntu 24.04: runs on distributions from 2024 on (glibc 2.39 or newer).
 #
 # Needs: the build dependencies from the README, patchelf, SDL3 (PKG_CONFIG_PATH pointing at it if it is not in
@@ -42,6 +43,7 @@ for entry in "libmpv.so.$MPV_MAJOR:mpv" \
           "libavcodec.so.$(inc libavcodec/version_major.h libavcodec LIBAVCODEC_VERSION_MAJOR):libavcodec" \
           "libswscale.so.$(inc libswscale/version_major.h libswscale LIBSWSCALE_VERSION_MAJOR):libswscale" \
           "libavutil.so.$(inc libavutil/version.h libavutil LIBAVUTIL_VERSION_MAJOR):libavutil" \
+"libraw_r.so.$(inc libraw/libraw_version.h libraw_r LIBRAW_SHLIB_CURRENT):libraw_r" \
           "libvulkan.so.1:vulkan" "libva.so.2:libva" "libva-drm.so.2:libva-drm"; do
     so="${entry%%:*}"
     p="$(libpath "$so" "${entry##*:}")"
@@ -61,7 +63,7 @@ done
 EXCLUDE='^(linux-vdso|ld-linux.*|libc|libm|libdl|libpthread|librt|libresolv|libutil|libanl|libmvec|libBrokenLocale|libgcc_s|libstdc\+\+|libGL|libGLX|libEGL|libGLdispatch|libOpenGL|libGLES.*|libgbm|libdrm.*|libX11|libX11-xcb|libxcb.*|libXau|libXdmcp|libXext|libXfixes|libXi|libXrandr|libXrender|libXcursor|libXinerama|libXss|libXv|libXpresent|libXxf86vm|libxkbcommon.*|libwayland-.*|libasound|libfontconfig|libfreetype|libharfbuzz|libexpat|libz|libudev|libdbus-1|libselinux|libmount|libblkid|libuuid)\.so'
 
 # Libraries from private prefixes (SDL3, FFmpeg, libmpv built with build-deps.sh) must be found by ldd too
-export LD_LIBRARY_PATH="$(pkg-config --variable=libdir mpv):$(pkg-config --variable=libdir libavcodec):$(pkg-config --variable=libdir sdl3):${LD_LIBRARY_PATH:-}"
+export LD_LIBRARY_PATH="$(pkg-config --variable=libdir mpv):$(pkg-config --variable=libdir libavcodec):$(pkg-config --variable=libdir libraw_r):$(pkg-config --variable=libdir sdl3):${LD_LIBRARY_PATH:-}"
 declare -A SEEN=()
 for p in "${ON_DEMAND[@]}"; do SEEN["$(basename "$p")"]="$p"; done
 # Walk the NEEDED entries, not ldd's whole list: what an excluded system library needs is the system's business
@@ -123,6 +125,7 @@ if command -v dpkg >/dev/null; then
                 tag() { grep -oP "^$1=\K\S+" "$HERE/packaging/build-deps.sh"; }
                 case "$name" in
                     libSDL3*) pkg="(build-deps.sh)"; ver="SDL $(tag SDL_TAG)"; orig="https://github.com/libsdl-org/SDL" ;;
+                    libraw*) pkg="(build-deps.sh)"; ver="LibRaw $(tag LIBRAW_TAG)"; orig="https://github.com/LibRaw/LibRaw" ;;
                     libmpv*) pkg="(build-deps.sh)"; ver="mpv $(tag MPV_TAG)"; orig="https://github.com/mpv-player/mpv" ;;
                     libav*|libsw*) pkg="(build-deps.sh)"; ver="FFmpeg $(tag FFMPEG_TAG)"; orig="https://github.com/FFmpeg/FFmpeg" ;;
                     *) pkg="(compilada aparte)"; ver="-"; orig="-" ;;

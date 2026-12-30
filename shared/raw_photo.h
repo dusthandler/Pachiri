@@ -9,6 +9,8 @@
 //
 // LibRaw is a library apart, loaded with the first RAW: whoever has none never pays for it.
 
+#include "raw_files.h"
+
 #include <libraw/libraw.h>
 
 #include <algorithm>
@@ -41,12 +43,6 @@
 #endif
 
 namespace pachiri_raw {
-
-// ".gpr" (GoPro) and the newest Nikon compression can only be seen through their JPEG: LibRaw does not develop them
-inline constexpr const char* kExtensions[] = {
-    ".cr2", ".cr3", ".crw", ".nef", ".nrw", ".arw", ".sr2", ".srf", ".raf", ".rw2", ".rwl", ".orf", ".ori", ".pef",
-    ".ptx", ".dng", ".srw", ".3fr", ".fff", ".iiq", ".mrw", ".erf", ".kdc", ".dcr", ".mef", ".mos", ".gpr", ".raw"
-};
 
 #ifdef _WIN32
 using Path = std::wstring;
@@ -200,17 +196,6 @@ inline JpegSize ReadJpegSize(const uint8_t* d, size_t n) {
     }
     return s;
 }
-
-// ------------------------------------------------------------------------------------------------ data of the shot
-struct Info {
-    std::string make, model, lens, artist, description, software;
-    double iso = 0, shutter = 0, aperture = 0, focal = 0; // seconds, f-number, mm
-    int focal35 = 0;
-    time_t taken = 0;                                     // local time, as the camera had it
-    bool hasGps = false;
-    double latitude = 0, longitude = 0, altitude = 0;
-    bool hasAltitude = false;
-};
 
 // ------------------------------------------------------------------------------------------------ the look of the JPEG
 // The camera's JPEG at a small size, 4 bytes per pixel, as it is stored (not turned)
@@ -710,15 +695,17 @@ public:
     bool PreviewIsFull() const { return full_; }
     // There is a JPEG good enough to be the photo. The 160x120 of the oldest cameras is only a thumbnail
     bool HasPreview() const { return main_.w >= kSmallest; }
+    // Its size, upright. 0 if there is none
+    int PreviewWidth() const { return Turned(main_.orientation) ? main_.h : main_.w; }
+    int PreviewHeight() const { return Turned(main_.orientation) ? main_.w : main_.h; }
 
     // The smallest JPEG inside with at least w x h pixels once upright, or the biggest one if none has them
     bool GetPreview(int w, int h, Preview& out) {
-        const Stored* best = nullptr;
-        for (const Stored& s : previews_) {
-            auto enough = [&](const Stored& p) { return (Turned(p.orientation) ? p.h : p.w) >= w && (Turned(p.orientation) ? p.w : p.h) >= h; };
-            if (!best || (enough(s) ? !enough(*best) || s.w < best->w : !enough(*best) && s.w > best->w)) best = &s;
-        }
-        return best && Load(best->index, best->orientation, out);
+        auto enough = [&](const Stored& p) { return (Turned(p.orientation) ? p.h : p.w) >= w && (Turned(p.orientation) ? p.w : p.h) >= h; };
+        // They go from big to small: the ones that are enough from the end, and then the others. The first that is well
+        for (size_t i = previews_.size(); i-- > 0;) if (enough(previews_[i]) && Load(previews_[i].index, previews_[i].orientation, out)) return true;
+        for (const Stored& p : previews_) if (!enough(p) && Load(p.index, p.orientation, out)) return true;
+        return false;
     }
 
     // Develops the photo: `half` gives half its width and height, several times faster. The result is 8-bit sRGB,
@@ -911,6 +898,7 @@ private:
         for (int i = 0; i < raw_->thumbs_list.thumbcount && i < LIBRAW_THUMBNAIL_MAXCOUNT; ++i) {
             const libraw_thumbnail_item_t& t = raw_->thumbs_list.thumblist[i];
             if (t.tformat != LIBRAW_INTERNAL_THUMBNAIL_JPEG || t.tlength < 64) continue;
+            if (t.twidth && (int64_t)t.tlength >= (int64_t)t.twidth * t.theight * 3) continue; // not a JPEG, although LibRaw says so
             Stored p{ i, t.twidth, t.theight, orientation_ };
             if (p.w <= 0 || p.h <= 0) { // Canon CR3: the size is only in the JPEG itself
                 uint8_t start[2048];

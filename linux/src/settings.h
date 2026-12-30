@@ -15,6 +15,7 @@ struct AppSettings {
     bool showThumbnails = true;
     bool showCheckerboard = false;
     bool showInfo = false;
+    bool joinPairs = false;  // the RAW and the JPG of a photo, as one
     int windowW = 1200;
     int windowH = 800;
     bool maximized = false;
@@ -44,6 +45,7 @@ struct AppSettings {
         showThumbnails = get("ShowThumbnails", 1) != 0;
         showCheckerboard = get("ShowCheckerboard", 0) != 0;
         showInfo = get("ShowInfo", 0) != 0;
+        joinPairs = get("JoinRawAndJpg", 0) != 0;
         windowW = std::max(400, get("Width", 1200));
         windowH = std::max(300, get("Height", 800));
         maximized = get("Maximized", 0) != 0;
@@ -64,6 +66,7 @@ struct AppSettings {
               << "ShowThumbnails=" << (showThumbnails ? 1 : 0) << "\n"
               << "ShowCheckerboard=" << (showCheckerboard ? 1 : 0) << "\n"
               << "ShowInfo=" << (showInfo ? 1 : 0) << "\n"
+              << "JoinRawAndJpg=" << (joinPairs ? 1 : 0) << "\n"
               << "Width=" << windowW << "\n"
               << "Height=" << windowH << "\n"
               << "Maximized=" << (maximized ? 1 : 0) << "\n"

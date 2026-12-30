@@ -102,16 +102,18 @@ void ApplyOrientation(std::vector<uint8_t>& px, int& w, int& h, int o) {
     w = nw; h = nh;
 }
 
-bool DecodeJpeg(const std::vector<uint8_t>& data, int maxW, int maxH, DecodedImage& out) {
+} // namespace
+
+bool DecodeJpeg(const uint8_t* data, size_t size, int maxW, int maxH, int orientation, DecodedImage& out) {
     tjhandle tj = tjInitDecompress();
     if (!tj) { out.error = "No se pudo iniciar el decodificador JPEG"; return false; }
     int w = 0, h = 0, subsamp = 0, cs = 0;
-    if (tjDecompressHeader3(tj, data.data(), (unsigned long)data.size(), &w, &h, &subsamp, &cs) != 0) {
+    if (tjDecompressHeader3(tj, data, (unsigned long)size, &w, &h, &subsamp, &cs) != 0) {
         out.error = "El archivo JPEG está dañado o incompleto";
         tjDestroy(tj);
         return false;
     }
-    int orient = JpegExifOrientation(data.data(), data.size());
+    int orient = orientation ? orientation : JpegExifOrientation(data, size);
     bool swap = orient >= 5;
     int fullW = swap ? h : w, fullH = swap ? w : h;
     // Smallest libjpeg-turbo scale (1/8 .. 1) that still covers the requested size
@@ -132,7 +134,7 @@ bool DecodeJpeg(const std::vector<uint8_t>& data, int maxW, int maxH, DecodedIma
     int rc;
     if (cmyk) {
         std::vector<uint8_t> k((size_t)sw * sh * 4);
-        rc = tjDecompress2(tj, data.data(), (unsigned long)data.size(), k.data(), sw, 0, sh, TJPF_CMYK, 0);
+        rc = tjDecompress2(tj, data, (unsigned long)size, k.data(), sw, 0, sh, TJPF_CMYK, 0);
         // Adobe CMYK JPEGs store inverted values
         for (size_t i = 0; i < (size_t)sw * sh; ++i) {
             unsigned c = k[i * 4], m = k[i * 4 + 1], y = k[i * 4 + 2], kk = k[i * 4 + 3];
@@ -140,7 +142,7 @@ bool DecodeJpeg(const std::vector<uint8_t>& data, int maxW, int maxH, DecodedIma
             px[i * 4 + 2] = (uint8_t)(y * kk / 255); px[i * 4 + 3] = 255;
         }
     } else {
-        rc = tjDecompress2(tj, data.data(), (unsigned long)data.size(), px.data(), sw, 0, sh, TJPF_RGBA, 0);
+        rc = tjDecompress2(tj, data, (unsigned long)size, px.data(), sw, 0, sh, TJPF_RGBA, 0);
     }
     bool warnOnly = rc != 0 && tjGetErrorCode(tj) == TJERR_WARNING; // truncated files still show what is there
     tjDestroy(tj);
@@ -155,6 +157,8 @@ bool DecodeJpeg(const std::vector<uint8_t>& data, int maxW, int maxH, DecodedIma
     out.frames.push_back({ std::move(px), 0 });
     return true;
 }
+
+namespace {
 
 bool DecodePng(const std::vector<uint8_t>& data, DecodedImage& out) {
     png_image img{};
@@ -475,9 +479,10 @@ bool ReadFileBytes(const std::string& path, std::vector<uint8_t>& out) {
     return (bool)f || f.eof();
 }
 
-DecodedImage DecodeImage(const std::string& path, int maxW, int maxH, bool firstFrameOnly) {
+DecodedImage DecodeImage(const std::string& path, int maxW, int maxH, bool firstFrameOnly, bool develop, const std::atomic<bool>* cancel) {
     DecodedImage out;
     std::string ext = LowerExt(path);
+    if (pachiri_raw::IsRaw(path)) { DecodeRaw(path, maxW, maxH, develop, cancel, out); return out; }
     if (ext == ".heic" || ext == ".heif" || ext == ".avif") { DecodeHeif(path, maxW, maxH, out); return out; }
     if (ext == ".tif" || ext == ".tiff") { DecodeTiff(path, out); return out; }
     if (ext == ".gif") { DecodeGif(path, firstFrameOnly, out); return out; }
@@ -486,7 +491,7 @@ DecodedImage DecodeImage(const std::string& path, int maxW, int maxH, bool first
     if (!ReadFileBytes(path, data)) { out.error = "No se pudo leer el archivo"; return out; }
     if (data.empty()) { out.error = "El archivo está vacío"; return out; }
     // Trust the content over the extension (a .jpg that is really a PNG still opens)
-    if (data.size() > 3 && data[0] == 0xFF && data[1] == 0xD8) DecodeJpeg(data, maxW, maxH, out);
+    if (data.size() > 3 && data[0] == 0xFF && data[1] == 0xD8) DecodeJpeg(data.data(), data.size(), maxW, maxH, 0, out);
     else if (data.size() > 8 && !memcmp(data.data(), "\x89PNG", 4)) DecodePng(data, out);
     else if (data.size() > 12 && !memcmp(data.data(), "RIFF", 4) && !memcmp(data.data() + 8, "WEBP", 4)) DecodeWebp(data, firstFrameOnly, out);
     else if (data.size() > 6 && !memcmp(data.data(), "GIF8", 4)) DecodeGif(path, firstFrameOnly, out);
