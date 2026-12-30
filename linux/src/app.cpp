@@ -1159,15 +1159,20 @@ void App::DeleteCurrent() {
         return;
     }
     // RAW and JPG together are one photo: they go together
-    std::string left;
+    std::string left; // what is still there
     for (const std::string& f : behind) {
-        if (!Platform::MoveToTrash(f, err)) left = fs::path(f).filename().string();
-        twins_.Remove(f);
+        if (Platform::MoveToTrash(f, err)) twins_.Remove(f);
+        else left = f;
     }
     twins_.Remove(path);
     kept_ = {};
     cache_.remove_if([&](const auto& c) { return c.first == path; });
-    files_.erase(files_.begin() + index_);
+    if (!left.empty()) {
+        files_ = ListFolder(left, twins_);
+        index_ = (size_t)(std::find(files_.begin(), files_.end(), left) - files_.begin());
+    } else {
+        files_.erase(files_.begin() + index_);
+    }
     if (index_ >= files_.size() && !files_.empty()) index_ = files_.size() - 1;
     ++thumbGen_;
     thumbs_.Reset(thumbGen_);
@@ -1183,7 +1188,7 @@ void App::DeleteCurrent() {
         LoadCurrentIndex();
         RequestVisibleThumbnails();
     }
-    ShowToast(!left.empty() ? "No se pudo borrar " + left : behind.empty() ? "Enviado a la Papelera" : "RAW y JPG enviados a la Papelera");
+    ShowToast(!left.empty() ? "No se pudo borrar " + fs::path(left).filename().string() : behind.empty() ? "Enviado a la Papelera" : "RAW y JPG enviados a la Papelera");
 }
 
 void App::OpenFileDialog() {

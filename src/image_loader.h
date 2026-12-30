@@ -8,6 +8,9 @@
 #include <shlwapi.h>
 #include <shlobj.h>
 
+#include "../shared/raw_files.h"
+
+#include <atomic>
 #include <string>
 #include <vector>
 #include <memory>
@@ -83,6 +86,12 @@ struct LoadedImage {
     UINT srcBitsPerChannel = 8;
     GUID container = GUID_NULL;
     std::wstring error;        // human readable reason when loading fails
+
+    // Camera RAW files
+    std::shared_ptr<const pachiri_raw::Info> raw; // data of the shot; null for everything else
+    UINT jpegWidth = 0, jpegHeight = 0; // the JPEG that the camera put inside, upright; 0 if there is none
+    bool jpegIsFull = false;            // it has every pixel of the photo
+    bool developed = false;             // these pixels come from the sensor's data, not from that JPEG
 };
 
 struct LoadOptions {
@@ -90,8 +99,10 @@ struct LoadOptions {
     UINT maxH = 0;
     bool colorManage = true;   // convert embedded ICC profiles (Display P3, Adobe RGB...) to sRGB
     int onlyFrame = -1;        // GIF: compose and keep only this frame (full resolution)
+    bool develop = false;      // RAW at full size: from the sensor's data, although the JPEG inside is as big
+    const std::atomic<bool>* cancel = nullptr; // stops developing it
     bool operator==(const LoadOptions& o) const {
-        return maxW == o.maxW && maxH == o.maxH && colorManage == o.colorManage && onlyFrame == o.onlyFrame;
+        return maxW == o.maxW && maxH == o.maxH && colorManage == o.colorManage && onlyFrame == o.onlyFrame && develop == o.develop;
     }
 };
 
@@ -106,6 +117,7 @@ inline std::wstring ToLowerW(std::wstring s) {
     return s;
 }
 
+// Without the RAW ones: see pachiri_raw::IsRaw
 inline bool IsSupportedImageExtension(const std::wstring& ext) {
     static const std::vector<std::wstring> kExts = {
         L".jpg", L".jpeg", L".jfif", L".png", L".webp", L".gif",
@@ -131,7 +143,7 @@ inline bool IsVideoFile(const std::wstring& path) {
 }
 
 inline bool IsSupportedMediaExtension(const std::wstring& ext) {
-    return IsSupportedImageExtension(ext) || IsVideoExtension(ext);
+    return IsSupportedImageExtension(ext) || IsVideoExtension(ext) || pachiri_raw::IsRaw(ext);
 }
 
 inline bool NeedsStoreCodec(const std::wstring& path) {
@@ -701,28 +713,11 @@ inline bool LoadAnimatedGif(IWICImagingFactory* wic, IWICBitmapDecoder* decoder,
     return !out.frames.empty();
 }
 
-inline bool LoadImageFile(IWICImagingFactory* wic, const std::wstring& path, LoadedImage& out, const LoadOptions& opt = LoadOptions{}) {
-    out = LoadedImage{};
-    out.path = path;
-    if (!wic) { out.error = L"No se pudo iniciar el decodificador de imágenes"; return false; }
-
-    // Stream directly from OS page cache with full share permissions (handle closes as soon as LoadImageFile returns!)
-    ComPtr<IStream> stream;
-    if (FAILED(SHCreateStreamOnFileEx(path.c_str(), STGM_READ | STGM_SHARE_DENY_NONE,
-                                      FILE_ATTRIBUTE_NORMAL, FALSE, nullptr, &stream)) || !stream) {
-        out.error = L"No se pudo leer el archivo";
-        return false;
-    }
-
-    STATSTG st{};
-    if (SUCCEEDED(stream->Stat(&st, STATFLAG_NONAME))) {
-        if (st.cbSize.QuadPart == 0) { out.error = L"El archivo está vacío"; return false; }
-        out.fileSize = st.cbSize.QuadPart;
-    }
-
+// Everything that WIC decodes. orientation 0: the one its EXIF data says
+inline bool LoadImageStream(IWICImagingFactory* wic, IStream* stream, LoadedImage& out, const LoadOptions& opt, UINT orientation = 0) {
     ComPtr<IWICBitmapDecoder> decoder;
-    if (FAILED(wic->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder))) {
-        out.error = NeedsStoreCodec(path)
+    if (FAILED(wic->CreateDecoderFromStream(stream, nullptr, WICDecodeMetadataCacheOnDemand, &decoder))) {
+        out.error = NeedsStoreCodec(out.path)
             ? L"Falta la extensión de Microsoft Store para este formato (HEIF / HEVC o AV1)"
             : L"Formato no reconocido o archivo dañado";
         return false;
@@ -738,7 +733,6 @@ inline bool LoadImageFile(IWICImagingFactory* wic, const std::wstring& path, Loa
         bool ok = LoadAnimatedGif(wic, decoder.Get(), frameCount, opt, out);
         out.srcFrameCount = frameCount;
         out.container = GUID_ContainerFormatGif;
-        out.path = path;
         return ok;
     }
 
@@ -756,7 +750,7 @@ inline bool LoadImageFile(IWICImagingFactory* wic, const std::wstring& path, Loa
     }
     out.srcBitsPerChannel = GetBitsPerChannel(wic, frame.Get());
 
-    WICBitmapTransformOptions exifOpt = GetExifTransform(frame.Get());
+    WICBitmapTransformOptions exifOpt = orientation ? OrientationToTransform(orientation) : GetExifTransform(frame.Get());
     bool swapped = (exifOpt & WICBitmapTransformRotate90) != 0; // true for 90 and 270 deg
     out.width = swapped ? rawH : rawW;
     out.height = swapped ? rawW : rawH;
@@ -810,7 +804,35 @@ inline bool LoadImageFile(IWICImagingFactory* wic, const std::wstring& path, Loa
     return true;
 }
 
+// Camera RAW files: raw_image.h
+inline bool LoadRawFile(IWICImagingFactory* wic, const std::wstring& path, LoadedImage& out, const LoadOptions& opt);
+inline bool DecodeRawThumbnail(IWICImagingFactory* wic, const std::wstring& path, UINT maxW, UINT maxH, ThumbnailBitmapData& out);
+inline bool ReadRawJpeg(IWICImagingFactory* wic, const std::wstring& path, std::vector<uint8_t>& jpeg, UINT& w, UINT& h, UINT& orientation);
+
+inline bool LoadImageFile(IWICImagingFactory* wic, const std::wstring& path, LoadedImage& out, const LoadOptions& opt = LoadOptions{}) {
+    out = LoadedImage{};
+    out.path = path;
+    if (!wic) { out.error = L"No se pudo iniciar el decodificador de imágenes"; return false; }
+    if (pachiri_raw::IsRaw(path)) return LoadRawFile(wic, path, out, opt);
+
+    // Stream directly from OS page cache with full share permissions (handle closes as soon as LoadImageFile returns!)
+    ComPtr<IStream> stream;
+    if (FAILED(SHCreateStreamOnFileEx(path.c_str(), STGM_READ | STGM_SHARE_DENY_NONE,
+                                      FILE_ATTRIBUTE_NORMAL, FALSE, nullptr, &stream)) || !stream) {
+        out.error = L"No se pudo leer el archivo";
+        return false;
+    }
+
+    STATSTG st{};
+    if (SUCCEEDED(stream->Stat(&st, STATFLAG_NONAME))) {
+        if (st.cbSize.QuadPart == 0) { out.error = L"El archivo está vacío"; return false; }
+        out.fileSize = st.cbSize.QuadPart;
+    }
+    return LoadImageStream(wic, stream.Get(), out, opt);
+}
+
 inline bool DecodeThumbnail(IWICImagingFactory* wic, const std::wstring& path, UINT maxW, UINT maxH, ThumbnailBitmapData& out) {
+    if (pachiri_raw::IsRaw(path)) return DecodeRawThumbnail(wic, path, maxW, maxH, out);
     ComPtr<IStream> stream;
     if (FAILED(SHCreateStreamOnFileEx(path.c_str(), STGM_READ | STGM_SHARE_DENY_NONE,
                                       FILE_ATTRIBUTE_NORMAL, FALSE, nullptr, &stream)) || !stream) {
@@ -881,7 +903,6 @@ struct SaveResult {
     bool lossless = false;          // JPEG rotated by changing only the EXIF orientation
     bool unchanged = false;         // nothing had to be written
     std::wstring savedPath;
-    bool formatConvertedToPng = false;
     std::wstring errorMsg;
 };
 
@@ -890,17 +911,19 @@ struct SaveFormat {
     bool isJpeg = false;
     bool isTiff = false;
     bool isPng = false;
-    bool convertedToPng = false;    // WebP/HEIC/AVIF/GIF/ICO... have no (lossless) encoder: save a PNG copy
+    bool onlyCopy = false;          // the file is never overwritten: WebP/HEIC/AVIF/GIF/ICO... have no (lossless) encoder
+                                    // and get a PNG copy; a RAW is not to be touched and gets a JPEG one
 };
 
 inline SaveFormat SaveFormatForPath(const std::wstring& path) {
     SaveFormat f;
     std::wstring ext = ToLowerW(std::filesystem::path(path).extension().wstring());
-    if (ext == L".jpg" || ext == L".jpeg" || ext == L".jfif") { f.container = GUID_ContainerFormatJpeg; f.isJpeg = true; }
+    if (pachiri_raw::IsRaw(path)) { f.container = GUID_ContainerFormatJpeg; f.isJpeg = true; f.onlyCopy = true; }
+    else if (ext == L".jpg" || ext == L".jpeg" || ext == L".jfif") { f.container = GUID_ContainerFormatJpeg; f.isJpeg = true; }
     else if (ext == L".png") { f.container = GUID_ContainerFormatPng; f.isPng = true; }
     else if (ext == L".bmp" || ext == L".dib") { f.container = GUID_ContainerFormatBmp; }
     else if (ext == L".tif" || ext == L".tiff") { f.container = GUID_ContainerFormatTiff; f.isTiff = true; }
-    else { f.container = GUID_ContainerFormatPng; f.isPng = true; f.convertedToPng = true; }
+    else { f.container = GUID_ContainerFormatPng; f.isPng = true; f.onlyCopy = true; }
     return f;
 }
 
@@ -914,6 +937,7 @@ struct SaveAnalysis {
 inline SaveAnalysis AnalyzeSave(const LoadedImage& img, bool hasCrop) {
     SaveAnalysis a;
     a.format = SaveFormatForPath(img.path);
+    if (img.raw) return a; // nothing is lost: the original stays as it is
     std::wstring losses;
     if (a.format.isJpeg) {
         std::vector<uint8_t> bytes;
@@ -928,7 +952,7 @@ inline SaveAnalysis AnalyzeSave(const LoadedImage& img, bool hasCrop) {
     if (!a.lossless && img.srcBitsPerChannel > 8) {
         losses += L"• La imagen tiene " + std::to_wstring(img.srcBitsPerChannel) + L" bits por canal y se guardará con 8.\n";
     }
-    if (!a.lossless && img.srcFrameCount > 1 && !a.format.convertedToPng && img.container != GUID_ContainerFormatGif) {
+    if (!a.lossless && img.srcFrameCount > 1 && !a.format.onlyCopy && img.container != GUID_ContainerFormatGif) {
         losses += L"• El archivo tiene " + std::to_wstring(img.srcFrameCount) + L" páginas y solo se guardará la que estás viendo.\n";
     }
     while (!losses.empty() && losses.back() == L'\n') losses.pop_back();
@@ -970,6 +994,24 @@ inline void CopyColorContexts(IWICImagingFactory* wic, IWICBitmapFrameDecode* sr
     }
 }
 
+// Puts a file that is ready in its place, through a temporary one
+inline bool PutInPlace(const std::vector<uint8_t>& bytes, const std::wstring& target, SaveResult& res) {
+    const std::wstring temp = target + L".pachiri_tmp";
+    if (!WriteFileBytes(temp, bytes)) {
+        res.errorMsg = L"No se pudo crear el archivo destino";
+        return false;
+    }
+    if (!ReplaceOrMove(temp, target)) {
+        DeleteFileW(temp.c_str());
+        res.errorMsg = L"No se pudo reemplazar el archivo (¿es de solo lectura?)";
+        return false;
+    }
+    SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, target.c_str(), nullptr);
+    res.ok = true;
+    res.savedPath = target;
+    return true;
+}
+
 // Saves transformed (rotationSteps * 90 CW, then flipH) and optionally cropped image.
 // cropRect is in the transformed (displayed) full-resolution pixel space. Width <= 0 = no crop.
 // The pixels are always re-read from disk at full resolution (never the screen-size preview).
@@ -990,14 +1032,24 @@ inline SaveResult SaveImageEdit(
     const bool hasCrop = cropRect.Width > 0 && cropRect.Height > 0;
     const SaveFormat fmt = SaveFormatForPath(img.path);
     const std::filesystem::path origPath(img.path);
-    const std::wstring targetExt = fmt.convertedToPng ? L".png" : origPath.extension().wstring();
-    const bool toOriginal = overwriteOriginal && !fmt.convertedToPng;
+    const std::wstring targetExt = !fmt.onlyCopy ? origPath.extension().wstring() : fmt.isJpeg ? L".jpg" : L".png";
+    const bool toOriginal = overwriteOriginal && !fmt.onlyCopy;
     std::filesystem::path targetPath = toOriginal ? origPath : MakeCopyPath(origPath, targetExt, hasCrop);
     const std::wstring tempPath = targetPath.wstring() + L".pachiri_tmp";
-    res.formatConvertedToPng = fmt.convertedToPng;
 
     // ---- 1) JPEG rotate / flip WITHOUT re-encoding: only the EXIF orientation changes ----
-    if (fmt.isJpeg && !hasCrop) {
+    if (img.raw && !hasCrop && !img.developed) {
+        // The JPEG that the camera put inside the RAW, which is what is on screen
+        std::vector<uint8_t> jpeg;
+        UINT w = 0, h = 0, orientation = 1;
+        if (ReadRawJpeg(wic, img.path, jpeg, w, h, orientation)) {
+            orientation = ComposeOrientation(orientation, rotationSteps, flipH);
+            jpeg = pachiri_raw::WithExif(jpeg.data(), jpeg.size(), pachiri_raw::ExifBlock(*img.raw, (int)w, (int)h, (int)orientation));
+            res.lossless = PutInPlace(jpeg, targetPath.wstring(), res);
+            return res;
+        }
+    }
+    if (fmt.isJpeg && !img.raw && !hasCrop) {
         std::vector<uint8_t> bytes;
         if (ReadFileBytes(img.path, bytes)) {
             JpegInfo ji = ParseJpeg(bytes);
@@ -1007,19 +1059,7 @@ inline SaveResult SaveImageEdit(
                 return res;
             }
             if (WriteJpegOrientation(bytes, ji, newOrient)) {
-                if (!WriteFileBytes(tempPath, bytes)) {
-                    res.errorMsg = L"No se pudo crear el archivo destino";
-                    return res;
-                }
-                if (!ReplaceOrMove(tempPath, targetPath.wstring())) {
-                    DeleteFileW(tempPath.c_str());
-                    res.errorMsg = L"No se pudo reemplazar el archivo (¿es de solo lectura?)";
-                    return res;
-                }
-                SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, targetPath.c_str(), nullptr);
-                res.ok = true;
-                res.lossless = true;
-                res.savedPath = targetPath.wstring();
+                res.lossless = PutInPlace(bytes, targetPath.wstring(), res);
                 return res;
             }
         }
@@ -1029,6 +1069,7 @@ inline SaveResult SaveImageEdit(
     LoadedImage full;
     LoadOptions lo;
     lo.colorManage = false;
+    lo.develop = img.developed;
     if (img.container == GUID_ContainerFormatGif && img.isAnimated) lo.onlyFrame = (int)frameIndex;
     if (!LoadImageFile(wic, img.path, full, lo) || full.frames.empty()) {
         res.errorMsg = full.error.empty() ? L"No se pudo leer la imagen original" : full.error;
@@ -1115,13 +1156,13 @@ inline SaveResult SaveImageEdit(
     ComPtr<IWICBitmapDecoder> srcDec;
     ComPtr<IWICBitmapFrameDecode> srcFrame;
     GUID srcFmt{};
-    if (SUCCEEDED(wic->CreateDecoderFromFilename(img.path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &srcDec))) {
+    if (!img.raw && SUCCEEDED(wic->CreateDecoderFromFilename(img.path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &srcDec))) {
         srcDec->GetContainerFormat(&srcFmt);
         UINT fc = 0;
         srcDec->GetFrameCount(&fc);
         srcDec->GetFrame(SelectBestFrameIndex(srcDec.Get(), srcFmt, fc), &srcFrame);
     }
-    const bool sameContainer = srcFrame && !fmt.convertedToPng && srcFmt == fmt.container;
+    const bool sameContainer = srcFrame && !fmt.onlyCopy && srcFmt == fmt.container;
     const UINT srcColorCount = CountColorContexts(srcFrame.Get());
     const bool writeAlpha = anyAlpha && !fmt.isJpeg;
 
@@ -1240,6 +1281,16 @@ inline SaveResult SaveImageEdit(
     if (FAILED(hr)) {
         DeleteFileW(tempPath.c_str());
         res.errorMsg = L"Error escribiendo imagen";
+        return res;
+    }
+
+    if (img.raw) {
+        // The data of the shot, which WIC does not know how to read from every RAW
+        std::vector<uint8_t> jpeg;
+        UINT w = 0, h = 0;
+        currentSrc->GetSize(&w, &h);
+        if (!ReadFileBytes(tempPath, jpeg)) { DeleteFileW(tempPath.c_str()); res.errorMsg = L"Error escribiendo imagen"; return res; }
+        PutInPlace(pachiri_raw::WithExif(jpeg.data(), jpeg.size(), pachiri_raw::ExifBlock(*img.raw, (int)w, (int)h, 1)), targetPath.wstring(), res);
         return res;
     }
 

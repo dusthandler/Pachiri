@@ -109,6 +109,14 @@ namespace UiIcons {
         Line(t, b, cx + 2.3f, cy + 1.5f, cx + 2.3f, cy + 6.0f, 1.2f);
     }
 
+    // Two photos one over the other
+    inline void Stack(ID2D1RenderTarget* t, ID2D1Brush* b, float cx, float cy) {
+        t->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx - 6.8f, cy - 2.6f, cx + 3.6f, cy + 6.2f), 1.5f, 1.5f), b, 1.35f);
+        Line(t, b, cx - 3.2f, cy - 6.0f, cx + 5.6f, cy - 6.0f, 1.35f);
+        Line(t, b, cx + 5.6f, cy - 6.0f, cx + 6.8f, cy - 4.8f, 1.35f);
+        Line(t, b, cx + 6.8f, cy - 4.8f, cx + 6.8f, cy + 2.6f, 1.35f);
+    }
+
     inline void Delete(ID2D1RenderTarget* t, ID2D1Brush* b, float cx, float cy) {
         Line(t, b, cx - 5.5f, cy - 4.0f, cx + 5.5f, cy - 4.0f, 1.4f);
         Line(t, b, cx - 2.2f, cy - 6.2f, cx + 2.2f, cy - 6.2f, 1.4f);

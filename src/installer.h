@@ -24,6 +24,7 @@
 #include <string>
 #include <vector>
 
+#include "../shared/raw_files.h"
 #include "app_id.h"
 #include "settings.h"
 #include "version.h"
@@ -55,7 +56,7 @@ inline void Trace(const char*) {}
 #define PACHIRI_WIDE_(s) L##s
 #define PACHIRI_WIDE(s) PACHIRI_WIDE_(s)
 
-inline constexpr const wchar_t* kImageTypes[] = {
+inline constexpr const wchar_t* kImageTypes[] = { // and the RAW ones: pachiri_raw::kExtensions
     L".jpg", L".jpeg", L".jfif", L".png", L".webp", L".gif", L".bmp", L".dib",
     L".tif", L".tiff", L".ico", L".heic", L".heif", L".avif"
 };
@@ -64,18 +65,31 @@ inline constexpr const wchar_t* kVideoTypes[] = {
     L".mpg", L".mpeg", L".m2v", L".ts", L".m2ts", L".mts", L".3gp", L".3g2", L".ogv", L".vob", L".divx"
 };
 
-// What travels next to the exe. The first two play the videos; the rest are licenses.
+// What travels next to the exe: what plays the videos, what develops the RAW photos, and licenses.
 struct Companion { const wchar_t* name; bool required; };
 inline constexpr Companion kCompanions[] = {
     { L"libmpv-2.dll", true },
     { L"vulkan\\vulkan-1.dll", true },
     { L"vulkan\\VulkanRT-License.txt", false },
+    { L"raw\\libraw.dll", true },
+    { L"raw\\vcomp140.dll", true },
     { L"LICENSE.txt", false },
     { L"THIRD_PARTY_NOTICES.md", false },
 };
 
+inline constexpr const wchar_t* kCompanionFolders[] = { L"vulkan", L"raw" };
+
 inline constexpr const wchar_t* kImageProgId = PACHIRI_APP_ID L".Image";
 inline constexpr const wchar_t* kVideoProgId = PACHIRI_APP_ID L".Video";
+
+// Every type that Pachiri opens: f(L".jpg", kImageProgId)
+template <typename F>
+inline void ForEachType(F&& f) {
+    for (const wchar_t* ext : kImageTypes) f(ext, kImageProgId);
+    for (const char* ext : pachiri_raw::kExtensions) f(std::wstring(ext, ext + std::strlen(ext)).c_str(), kImageProgId);
+    for (const wchar_t* ext : kVideoTypes) f(ext, kVideoProgId);
+}
+
 inline constexpr const wchar_t* kAppKey = L"Software\\" PACHIRI_APP_ID;
 inline constexpr const wchar_t* kOpenWithKey = L"Software\\Classes\\Applications\\" PACHIRI_APP_ID L".exe";
 inline constexpr const wchar_t* kUninstallKey =
@@ -365,7 +379,7 @@ inline bool CopyProgram(std::wstring& error) {
         }
     }
     CreateDirectoryW(to.c_str(), nullptr);
-    CreateDirectoryW((to + L"\\vulkan").c_str(), nullptr);
+    for (const wchar_t* folder : kCompanionFolders) CreateDirectoryW((to + L"\\" + folder).c_str(), nullptr);
 
     // First everything is copied under another name and then swapped, so a full disk never leaves half an update.
     // The video engine weighs over 100 MB: it is copied only when it is a different one.
@@ -448,8 +462,7 @@ inline bool Register(std::wstring& error) {
         text(caps + L"\\FileAssociations", ext, progId);
         text(classes + ext + L"\\OpenWithProgids", progId, L"");
     };
-    for (const wchar_t* ext : kImageTypes) associate(ext, kImageProgId);
-    for (const wchar_t* ext : kVideoTypes) associate(ext, kVideoProgId);
+    ForEachType(associate);
     text(L"Software\\RegisteredApplications", PACHIRI_APP_ID, caps);
 
     // Configuracion > Aplicaciones > Aplicaciones instaladas
@@ -480,15 +493,13 @@ inline bool Register(std::wstring& error) {
 
 inline void Unregister() {
     const std::wstring classes = L"Software\\Classes\\";
-    auto forget = [&](const wchar_t* ext) {
+    ForEachType([&](const wchar_t* ext, const wchar_t*) {
         const std::wstring key = classes + ext, list = key + L"\\OpenWithProgids";
         RegDeleteKeyValueW(HKEY_CURRENT_USER, list.c_str(), kImageProgId);
         RegDeleteKeyValueW(HKEY_CURRENT_USER, list.c_str(), kVideoProgId);
         DeleteKeyIfEmpty(list);
         DeleteKeyIfEmpty(key);
-    };
-    for (const wchar_t* ext : kImageTypes) forget(ext);
-    for (const wchar_t* ext : kVideoTypes) forget(ext);
+    });
     RegDeleteTreeW(HKEY_CURRENT_USER, (classes + kImageProgId).c_str());
     RegDeleteTreeW(HKEY_CURRENT_USER, (classes + kVideoProgId).c_str());
     RegDeleteTreeW(HKEY_CURRENT_USER, kOpenWithKey);
@@ -576,7 +587,7 @@ inline bool Uninstall(std::wstring& error) {
         Patiently([&] { return DeleteFileW(f.c_str()) != FALSE; });
     }
     DeleteFileW((dir + L"\\settings.ini").c_str());
-    RemoveDirectoryW((dir + L"\\vulkan").c_str());
+    for (const wchar_t* folder : kCompanionFolders) RemoveDirectoryW((dir + L"\\" + folder).c_str());
     RemoveDirectoryW(dir.c_str());
 
     const std::wstring link = StartMenuLink();

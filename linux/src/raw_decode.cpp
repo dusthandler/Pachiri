@@ -81,7 +81,8 @@ bool DecodeRaw(const std::string& path, int maxW, int maxH, bool develop, const 
 bool ReadRawJpeg(const std::string& path, std::vector<uint8_t>& jpeg, int& w, int& h, int& orientation) {
     raw::Photo photo(DecodeLook);
     raw::Photo::Preview p;
-    if (!photo.Open(path) || !photo.PreviewIsFull() || !photo.GetPreview(photo.Width(), photo.Height(), p) || p.adobeRgb) return false;
+    if (!photo.Open(path) || !photo.PreviewIsFull() || !photo.GetPreview(photo.Width(), photo.Height(), p)) return false;
+    if (p.adobeRgb && !raw::HasColorProfile(p.data, p.size)) return false;
     jpeg.assign(p.data, p.data + p.size);
     w = p.w;
     h = p.h;

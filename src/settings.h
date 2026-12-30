@@ -14,6 +14,7 @@ struct AppSettings {
     bool showThumbnails = true;
     bool showCheckerboard = false;
     bool showInfo = false;
+    bool joinPairs = false;  // the RAW and the JPG of a photo, as one
     int windowX = CW_USEDEFAULT;
     int windowY = CW_USEDEFAULT;
     int windowW = 1200;
@@ -84,6 +85,7 @@ struct AppSettings {
             else if (k == "ShowThumbnails")   showThumbnails = (iv != 0);
             else if (k == "ShowCheckerboard") showCheckerboard = (iv != 0);
             else if (k == "ShowInfo")         showInfo = (iv != 0);
+            else if (k == "JoinRawAndJpg")    joinPairs = (iv != 0);
             else if (k == "HasPos")           hasPos = (iv != 0);
             else if (k == "X")                tmpX = iv;
             else if (k == "Y")                tmpY = iv;
@@ -108,9 +110,9 @@ struct AppSettings {
         std::wstring path = GetIniPath(true);
         char buf[640]{};
         int n = std::snprintf(buf, sizeof(buf),
-            "[UI]\r\nShowHud=%d\r\nShowThumbnails=%d\r\nShowCheckerboard=%d\r\nShowInfo=%d\r\n"
+            "[UI]\r\nShowHud=%d\r\nShowThumbnails=%d\r\nShowCheckerboard=%d\r\nShowInfo=%d\r\nJoinRawAndJpg=%d\r\n"
             "[Video]\r\nVideoVolume=%d\r\nVideoMuted=%d\r\n",
-            showHud ? 1 : 0, showThumbnails ? 1 : 0, showCheckerboard ? 1 : 0, showInfo ? 1 : 0,
+            showHud ? 1 : 0, showThumbnails ? 1 : 0, showCheckerboard ? 1 : 0, showInfo ? 1 : 0, joinPairs ? 1 : 0,
             videoVolume, videoMuted ? 1 : 0);
         if (n <= 0 || n >= (int)sizeof(buf)) return;
         if (windowX != CW_USEDEFAULT && windowY != CW_USEDEFAULT) {

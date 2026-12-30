@@ -87,22 +87,23 @@ public:
         }
         for (auto& [name, pair] : found) {
             if (pair.photo.empty()) continue;
-            pairOf_[pair.photo] = pairs_.size();
-            for (const Path& raw : pair.raws) pairOf_[raw] = pairs_.size();
+            pairOf_[Key(pair.photo)] = pairs_.size();
+            for (const Path& raw : pair.raws) pairOf_[Key(raw)] = pairs_.size();
             pairs_.push_back(std::move(pair));
         }
     }
+
     // That file is no longer there
     void Remove(const Path& file) {
-        const auto it = pairOf_.find(file);
+        const auto it = pairOf_.find(Key(file));
         if (it == pairOf_.end()) return;
         Pair& pair = pairs_[it->second];
         pairOf_.erase(it);
-        if (pair.photo == file) pair.photo.clear();
-        else pair.raws.erase(std::find(pair.raws.begin(), pair.raws.end(), file));
+        if (Key(pair.photo) == Key(file)) pair.photo.clear();
+        pair.raws.erase(std::remove_if(pair.raws.begin(), pair.raws.end(), [&](const Path& raw) { return Key(raw) == Key(file); }), pair.raws.end());
         if (!pair.photo.empty() && !pair.raws.empty()) return;
-        pairOf_.erase(pair.photo); // what is left of it is not twice any more
-        for (const Path& raw : pair.raws) pairOf_.erase(raw);
+        pairOf_.erase(Key(pair.photo)); // what is left of it is not twice any more
+        for (const Path& raw : pair.raws) pairOf_.erase(Key(raw));
     }
 
     bool Any() const { return !pairOf_.empty(); }
@@ -110,28 +111,33 @@ public:
     // The other files of the same photo
     std::vector<Path> Others(const Path& file) const {
         std::vector<Path> out;
-        const auto it = pairOf_.find(file);
+        const auto it = pairOf_.find(Key(file));
         if (it == pairOf_.end()) return out;
         const Pair& pair = pairs_[it->second];
-        if (pair.photo != file) out.push_back(pair.photo);
-        for (const Path& raw : pair.raws) if (raw != file) out.push_back(raw);
+        if (Key(pair.photo) != Key(file)) out.push_back(pair.photo);
+        for (const Path& raw : pair.raws) if (Key(raw) != Key(file)) out.push_back(raw);
         return out;
     }
     bool Same(const Path& a, const Path& b) const {
-        const auto i = pairOf_.find(a), j = pairOf_.find(b);
+        const auto i = pairOf_.find(Key(a)), j = pairOf_.find(Key(b));
         return i != pairOf_.end() && j != pairOf_.end() && i->second == j->second;
     }
 
     // Leaves each photo only once in the list: the JPG, or `keep` if it is that photo
     void Join(std::vector<Path>& files, const Path& keep) const {
         files.erase(std::remove_if(files.begin(), files.end(), [&](const Path& f) {
-            const auto it = pairOf_.find(f);
+            const auto it = pairOf_.find(Key(f));
             if (it == pairOf_.end()) return false;
-            return f != (Same(f, keep) ? keep : pairs_[it->second].photo);
+            return Key(f) != Key(Same(f, keep) ? keep : pairs_[it->second].photo);
         }), files.end());
     }
 
 private:
+    // For Windows, "C:\Fotos\A.NEF" and "c:\fotos\a.nef" are the same file
+    static Path Key(Path p) {
+        if constexpr (sizeof(Char) > 1) for (Char& c : p) if (c >= 'A' && c <= 'Z') c = (Char)(c + 32);
+        return p;
+    }
     static bool IsJpeg(const Path& f) { const std::string e = LowerExtension(f); return e == ".jpg" || e == ".jpeg"; }
     struct Pair { Path photo; std::vector<Path> raws; };
     std::vector<Pair> pairs_;

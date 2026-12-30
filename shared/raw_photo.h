@@ -11,6 +11,9 @@
 
 #include "raw_files.h"
 
+#ifdef _WIN32
+#define LIBRAW_NODLL // only the declarations are used: the functions are looked for once it is loaded
+#endif
 #include <libraw/libraw.h>
 
 #include <algorithm>
@@ -197,12 +200,22 @@ inline JpegSize ReadJpegSize(const uint8_t* d, size_t n) {
     return s;
 }
 
+// The JPEG carries a color profile: whoever knows how to use it does not have to guess
+inline bool HasColorProfile(const uint8_t* d, size_t n) {
+    for (size_t p = 2; p + 18 < n && d[p] == 0xFF && d[p + 1] != 0xDA;) {
+        if (d[p + 1] == 0xE2 && !memcmp(d + p + 4, "ICC_PROFILE", 11)) return true;
+        p += d[p + 1] == 0xFF ? 1 : 2 + (((size_t)d[p + 2] << 8) | d[p + 3]);
+    }
+    return false;
+}
+
 // ------------------------------------------------------------------------------------------------ the look of the JPEG
 // The camera's JPEG at a small size, 4 bytes per pixel, as it is stored (not turned)
 struct Look {
     int w = 0, h = 0;
     std::vector<uint8_t> px;
     bool bgr = false;
+    bool srgb = false; // its colors have already been converted, with its own profile
 };
 
 struct Rect { int x = 0, y = 0, w = 0, h = 0; };
@@ -992,7 +1005,7 @@ private:
         const bool bars = previews_.empty();
         if (bars ? !barred_.w || !Load(barred_.index, barred_.orientation, jpeg) : !GetPreview(kLookSide, 1, jpeg)) return false;
         if (jpeg.w < 100 || !decode_(jpeg.data, jpeg.size, kLookSide, out) || out.w < 1 || out.h < 1) return false;
-        if (jpeg.adobeRgb) AdobeToSrgb(out.px.data(), out.w, out.h, out.bgr);
+        if (jpeg.adobeRgb && !out.srgb) AdobeToSrgb(out.px.data(), out.w, out.h, out.bgr);
         if (bars) {
             const Rect r = Inside(out, (double)visible_.w / visible_.h);
             Look cut;

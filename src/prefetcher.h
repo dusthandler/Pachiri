@@ -2,6 +2,8 @@
 
 #include "image_loader.h"
 
+#include <atomic>
+#include <chrono>
 #include <thread>
 #include <mutex>
 #include <condition_variable>
@@ -121,6 +123,12 @@ private:
 // screen-size preview can show. Posts `msg` to the window when it is ready (or failed).
 class FullResLoader {
 public:
+    struct Job {
+        std::wstring path;
+        LoadOptions opt;
+        UINT jpegW = 0, jpegH = 0; // RAW: before developing it, the JPEG inside at this size, if it is better than what is shown
+    };
+
     ~FullResLoader() { Stop(); }
 
     void Start(HWND hwnd, UINT msg) {
@@ -134,42 +142,45 @@ public:
         {
             std::lock_guard<std::mutex> lk(mtx_);
             running_ = false;
+            cancel_ = true;
         }
         cv_.notify_all();
         if (worker_.joinable()) worker_.join();
     }
 
-    void Request(const std::wstring& path) {
+    void Request(const Job& job) {
         std::lock_guard<std::mutex> lk(mtx_);
         if (!running_) return;
-        wanted_ = path;
-        pending_ = path;
+        wanted_ = job.path;
+        pending_ = std::make_unique<Job>(job);
         ready_.reset();
         failed_ = false;
-        cv_.notify_one();
+        cv_.notify_all();
     }
 
     void Cancel() {
-        std::lock_guard<std::mutex> lk(mtx_);
-        wanted_.clear();
-        pending_.clear();
-        ready_.reset();
-        failed_ = false;
+        {
+            std::lock_guard<std::mutex> lk(mtx_);
+            wanted_.clear();
+            pending_.reset();
+            ready_.reset();
+            failed_ = false;
+            cancel_ = true;
+        }
+        cv_.notify_all();
     }
 
     // 1 = full image handed over, -1 = it could not be loaded (too big...), 0 = nothing for this path
     int Take(const std::wstring& path, LoadedImage& out) {
         std::lock_guard<std::mutex> lk(mtx_);
-        if (path != wanted_ || !pending_.empty()) return 0;
+        if (path != wanted_ || pending_) return 0;
         if (ready_) {
             out = std::move(*ready_);
             ready_.reset();
-            wanted_.clear();
             return 1;
         }
         if (failed_) {
             failed_ = false;
-            wanted_.clear();
             out.error = failError_;
             return -1;
         }
@@ -184,32 +195,41 @@ private:
         CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic));
 
         while (true) {
-            std::wstring path;
+            std::unique_ptr<Job> job;
             {
                 std::unique_lock<std::mutex> lk(mtx_);
-                cv_.wait(lk, [&]() { return !running_ || !pending_.empty(); });
+                cv_.wait(lk, [&]() { return !running_ || pending_; });
                 if (!running_) break;
-                path = std::move(pending_);
-                pending_.clear();
+                job = std::move(pending_);
+                cancel_ = false;
             }
-
-            auto img = std::make_unique<LoadedImage>();
-            bool ok = wic && LoadImageFile(wic.Get(), path, *img, LoadOptions{});
-
-            bool notify = false;
-            {
-                std::lock_guard<std::mutex> lk(mtx_);
-                if (running_ && path == wanted_ && pending_.empty()) {
-                    if (ok) ready_ = std::move(img);
-                    else { failed_ = true; failError_ = img->error; }
-                    notify = true;
-                }
+            if (job->opt.develop) {
+                // Meanwhile, the camera's JPEG whole. And whoever is only passing by does not put every core to work
+                LoadOptions whole;
+                whole.maxW = job->jpegW;
+                whole.maxH = job->jpegH;
+                if (job->jpegW > 0) Load(wic.Get(), job->path, whole, false);
+                std::unique_lock<std::mutex> lk(mtx_);
+                if (cv_.wait_for(lk, std::chrono::milliseconds(250), [&]() { return cancel_.load(); })) continue;
             }
-            if (notify && hwnd_) PostMessageW(hwnd_, msg_, 0, 0);
+            job->opt.cancel = &cancel_;
+            Load(wic.Get(), job->path, job->opt, true);
         }
 
         wic.Reset();
         if (SUCCEEDED(co)) CoUninitialize();
+    }
+
+    void Load(IWICImagingFactory* wic, const std::wstring& path, const LoadOptions& opt, bool tellIfItFails) {
+        auto img = std::make_unique<LoadedImage>();
+        const bool ok = LoadImageFile(wic, path, *img, opt);
+        {
+            std::lock_guard<std::mutex> lk(mtx_);
+            if (!running_ || cancel_ || pending_ || path != wanted_ || (!ok && !tellIfItFails)) return;
+            if (ok) ready_ = std::move(img);
+            else { failed_ = true; failError_ = img->error; }
+        }
+        if (hwnd_) PostMessageW(hwnd_, msg_, 0, 0);
     }
 
     HWND hwnd_ = nullptr;
@@ -217,10 +237,11 @@ private:
     std::thread worker_;
     std::mutex mtx_;
     std::condition_variable cv_;
+    std::atomic<bool> cancel_{ false };
     bool running_ = false;
     bool failed_ = false;
     std::wstring wanted_;
-    std::wstring pending_;
+    std::unique_ptr<Job> pending_;
     std::wstring failError_;
     std::unique_ptr<LoadedImage> ready_;
 };
