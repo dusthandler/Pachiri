@@ -92,16 +92,18 @@ int OpenRenderNode() {
 } // namespace
 
 bool VideoPlayer::Open(SDL_Window* win, const std::string& path, double volume, bool muted, double startAt, std::string& error) {
+    const bool audio = pachiri_audio::IsAudio(path);
+    if (mpv_ && audio != audio_) Close(); // one is made to show video and the other is not
+    audio_ = audio;
     win_ = win;
     path_ = path;
     if (!mpv_) {
-        const Gpu gpu = DrawingGpu();
         if (!mpvf::Load(error)) return false;
         setlocale(LC_NUMERIC, "C"); // libmpv requires it
         mpv_ = mpvf::mpv_create();
-        if (!mpv_) { error = "No se pudo crear el reproductor de vídeo"; return false; }
+        if (!mpv_) { error = "No se pudo crear el reproductor"; return false; }
         auto opt = [&](const char* k, const char* v) { mpvf::mpv_set_option_string(mpv_, k, v); };
-        opt("vo", "libmpv");
+        opt("vo", audio_ ? "null" : "libmpv"); // the cover is asked for and drawn here: see AskForCover
         opt("config", "no");
         opt("terminal", "no");
         opt("idle", "yes");
@@ -114,17 +116,20 @@ bool VideoPlayer::Open(SDL_Window* win, const std::string& path, double volume, 
         opt("osd-level", "0");
         opt("audio-client-name", "Pachiri"); // name in the volume mixer: "video.mp4 - Pachiri"
         opt("title", "${?media-title:${media-title} - }Pachiri");
-        // Hardware decoding: NVIDIA's own driver uses NVDEC; the others (Intel, AMD, nouveau) VA-API. Loading only
-        // the right one is also faster.
-        opt("hwdec", gpu == Gpu::Software ? "no" : "auto-safe");
-        opt("gpu-hwdec-interop", gpu == Gpu::Software ? "no" : gpu == Gpu::Nvidia ? "cuda" : "vaapi");
         opt("ao", "pulse,alsa"); // PipeWire desktops also speak PulseAudio's protocol
-        opt("background-color", "#141414"); // mpv 0.38 and later
-        opt("background", "#141414");       // mpv 0.37 and earlier (same option under its old name)
         opt("volume-max", "100");
-        // Without a graphics card (virtual machines: OpenGL done by the processor) mpv's default scalers are
-        // far too slow; use its light settings there. With a real GPU the default quality stays.
-        if (gpu == Gpu::Software) opt("profile", "fast");
+        if (!audio_) {
+            // Hardware decoding: NVIDIA's own driver uses NVDEC; the others (Intel, AMD, nouveau) VA-API. Loading only
+            // the right one is also faster.
+            const Gpu gpu = DrawingGpu();
+            opt("hwdec", gpu == Gpu::Software ? "no" : "auto-safe");
+            opt("gpu-hwdec-interop", gpu == Gpu::Software ? "no" : gpu == Gpu::Nvidia ? "cuda" : "vaapi");
+            opt("background-color", "#141414"); // mpv 0.38 and later
+            opt("background", "#141414");       // mpv 0.37 and earlier (same option under its old name)
+            // Without a graphics card (virtual machines: OpenGL done by the processor) mpv's default scalers are
+            // far too slow; use its light settings there. With a real GPU the default quality stays.
+            if (gpu == Gpu::Software) opt("profile", "fast");
+        }
         if (const char* log = getenv("PACHIRI_MPV_LOG")) opt("log-file", log); // diagnostics
         if (const char* extra = getenv("PACHIRI_MPV_OPTS")) {                 // diagnostics: "key=value,key=value"
             std::string all = extra;
@@ -138,7 +143,7 @@ bool VideoPlayer::Open(SDL_Window* win, const std::string& path, double volume, 
                 a = b + 1;
             }
         }
-        opt("sub-auto", "fuzzy");
+        opt("sub-auto", audio_ ? "no" : "fuzzy");
         std::string langs = LocaleLanguages();
         opt("alang", langs.c_str());
         opt("slang", langs.c_str());
@@ -149,7 +154,7 @@ bool VideoPlayer::Open(SDL_Window* win, const std::string& path, double volume, 
         if (mpvf::mpv_initialize(mpv_) < 0) {
             mpvf::mpv_terminate_destroy(mpv_);
             mpv_ = nullptr;
-            error = "No se pudo iniciar el reproductor de vídeo";
+            error = "No se pudo iniciar el reproductor";
             return false;
         }
         mpvf::mpv_observe_property(mpv_, 1, "time-pos", MPV_FORMAT_DOUBLE);
@@ -162,32 +167,9 @@ bool VideoPlayer::Open(SDL_Window* win, const std::string& path, double volume, 
         mpvf::mpv_observe_property(mpv_, 8, "dwidth", MPV_FORMAT_INT64);
         mpvf::mpv_observe_property(mpv_, 9, "dheight", MPV_FORMAT_INT64);
         mpvf::mpv_observe_property(mpv_, 10, "speed", MPV_FORMAT_DOUBLE);
+        if (audio_) mpvf::mpv_observe_property(mpv_, 11, "metadata", MPV_FORMAT_NODE);
         mpvf::mpv_set_wakeup_callback(mpv_, [](void* d) { auto* self = static_cast<VideoPlayer*>(d); if (self->host_.wake) self->host_.wake(); }, this);
-
-        mpv_opengl_init_params glInit{ GetProc, nullptr };
-        int advanced = 1;
-        std::vector<mpv_render_param> params = {
-            { MPV_RENDER_PARAM_API_TYPE, const_cast<char*>(MPV_RENDER_API_TYPE_OPENGL) },
-            { MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &glInit },
-            { MPV_RENDER_PARAM_ADVANCED_CONTROL, &advanced },
-        };
-        // VA-API opens the GPU directly instead of going through the X11 or Wayland connection: it is the same for
-        // both, and through Wayland libva crashes on desktops that no longer have the old wl_drm protocol.
-        if (gpu == Gpu::Mesa) gpu_.render_fd = OpenRenderNode();
-        if (gpu_.render_fd >= 0) params.push_back({ MPV_RENDER_PARAM_DRM_DISPLAY_V2, &gpu_ });
-        params.push_back({ MPV_RENDER_PARAM_INVALID, nullptr });
-        if (mpvf::mpv_render_context_create(&rctx_, mpv_, params.data()) < 0) {
-            mpvf::mpv_terminate_destroy(mpv_);
-            mpv_ = nullptr;
-            CloseGpu();
-            error = "No se pudo iniciar el reproductor de vídeo (OpenGL)";
-            return false;
-        }
-        mpvf::mpv_render_context_set_update_callback(rctx_, [](void* d) {
-            g_renderUpdate = true;
-            auto* self = static_cast<VideoPlayer*>(d);
-            if (self->host_.wake) self->host_.wake();
-        }, this);
+        if (!audio_ && !StartDrawing(error)) return false;
     }
     // New file in the same player
     marginRatio_ = -1.0;
@@ -197,6 +179,11 @@ bool VideoPlayer::Open(SDL_Window* win, const std::string& path, double volume, 
     tracks_.clear();
     errorText_.clear();
     pendingSeek_ = startAt;
+    DropCover();
+    title_.clear();
+    artist_.clear();
+    album_.clear();
+    started_ = false;
     ResetZoom();
     menu_.Close();
     const char* cmd[] = { "loadfile", path.c_str(), nullptr };
@@ -204,6 +191,35 @@ bool VideoPlayer::Open(SDL_Window* win, const std::string& path, double volume, 
     SetPropString(mpv_, "pause", "no");
     Activity();
     hudDirty_ = true;
+    return true;
+}
+
+// mpv draws the video in our window
+bool VideoPlayer::StartDrawing(std::string& error) {
+    mpv_opengl_init_params glInit{ GetProc, nullptr };
+    int advanced = 1;
+    std::vector<mpv_render_param> params = {
+        { MPV_RENDER_PARAM_API_TYPE, const_cast<char*>(MPV_RENDER_API_TYPE_OPENGL) },
+        { MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &glInit },
+        { MPV_RENDER_PARAM_ADVANCED_CONTROL, &advanced },
+    };
+    // VA-API opens the GPU directly instead of going through the X11 or Wayland connection: it is the same for
+    // both, and through Wayland libva crashes on desktops that no longer have the old wl_drm protocol.
+    if (DrawingGpu() == Gpu::Mesa) gpu_.render_fd = OpenRenderNode();
+    if (gpu_.render_fd >= 0) params.push_back({ MPV_RENDER_PARAM_DRM_DISPLAY_V2, &gpu_ });
+    params.push_back({ MPV_RENDER_PARAM_INVALID, nullptr });
+    if (mpvf::mpv_render_context_create(&rctx_, mpv_, params.data()) < 0) {
+        mpvf::mpv_terminate_destroy(mpv_);
+        mpv_ = nullptr;
+        CloseGpu();
+        error = "No se pudo iniciar el reproductor de vídeo (OpenGL)";
+        return false;
+    }
+    mpvf::mpv_render_context_set_update_callback(rctx_, [](void* d) {
+        g_renderUpdate = true;
+        auto* self = static_cast<VideoPlayer*>(d);
+        if (self->host_.wake) self->host_.wake();
+    }, this);
     return true;
 }
 
@@ -217,8 +233,26 @@ void VideoPlayer::Close() {
     if (rctx_) { mpvf::mpv_render_context_free(rctx_); rctx_ = nullptr; }
     if (mpv_) { mpvf::mpv_terminate_destroy(mpv_); mpv_ = nullptr; }
     CloseGpu();
+    DropCover();
     loaded_ = false;
     draggingSeek_ = draggingVolume_ = panning_ = frameDown_ = false;
+}
+
+// The cover of an audio file is, for mpv, a video of a single picture. It can be asked for once the file is playing and it
+// is known that there is one: the two things come in either order.
+void VideoPlayer::AskForCover() {
+    if (!audio_ || !started_ || coverAsked_ != 0) return;
+    if (std::none_of(tracks_.begin(), tracks_.end(), [](const TrackInfo& t) { return t.type == "video" && t.selected; })) return;
+    coverAsked_ = ++coverCount_; // the answer may come when another file is already open
+    const char* cmd[] = { "screenshot-raw", "video", nullptr };
+    mpvf::mpv_command_async(mpv_, coverAsked_, cmd);
+}
+
+void VideoPlayer::DropCover() {
+    cover_ = {};
+    coverAsked_ = 0;
+    if (coverTex_.id) gl::glDeleteTextures(1, &coverTex_.id);
+    coverTex_ = Texture{};
 }
 
 void VideoPlayer::ProcessEvents() {
@@ -230,16 +264,29 @@ void VideoPlayer::ProcessEvents() {
         case MPV_EVENT_PROPERTY_CHANGE: {
             auto* p = static_cast<mpv_event_property*>(e->data);
             switch (e->reply_userdata) {
-            case 1: timePos_ = (p->format == MPV_FORMAT_DOUBLE) ? *static_cast<double*>(p->data) : 0.0; break;
+            case 1: {
+                const double old = timePos_;
+                timePos_ = (p->format == MPV_FORMAT_DOUBLE) ? *static_cast<double*>(p->data) : 0.0;
+                // There are no frames to go with: drawn only when what is seen changes (the second, or the bar by a pixel)
+                if (audio_ && std::floor(old) == std::floor(timePos_) && ProgressPx(old) == ProgressPx(timePos_)) continue;
+                break;
+            }
             case 2: duration_ = (p->format == MPV_FORMAT_DOUBLE) ? *static_cast<double*>(p->data) : 0.0; break;
             case 3: paused_ = p->format == MPV_FORMAT_FLAG && *static_cast<int*>(p->data); Activity(); break;
             case 4: eof_ = p->format == MPV_FORMAT_FLAG && *static_cast<int*>(p->data); if (eof_) Activity(); break;
             case 5: if (p->format == MPV_FORMAT_DOUBLE) volume_ = *static_cast<double*>(p->data); break;
             case 6: muted_ = p->format == MPV_FORMAT_FLAG && *static_cast<int*>(p->data); break;
-            case 7: if (p->format == MPV_FORMAT_NODE) ParseTracks(static_cast<mpv_node*>(p->data)); break;
+            case 7: if (p->format == MPV_FORMAT_NODE) ParseTracks(static_cast<mpv_node*>(p->data)); AskForCover(); break;
             case 8: width_ = (p->format == MPV_FORMAT_INT64) ? *static_cast<int64_t*>(p->data) : 0; ClampPan(); PushZoom(); break;
             case 9: height_ = (p->format == MPV_FORMAT_INT64) ? *static_cast<int64_t*>(p->data) : 0; ClampPan(); PushZoom(); break;
             case 10: if (p->format == MPV_FORMAT_DOUBLE) speed_ = *static_cast<double*>(p->data); break;
+            case 11: {
+                pachiri_audio::Tags tags = pachiri_audio::ReadTags(p->format == MPV_FORMAT_NODE ? static_cast<mpv_node*>(p->data) : nullptr);
+                title_ = std::move(tags.title);
+                artist_ = std::move(tags.artist);
+                album_ = std::move(tags.album);
+                break;
+            }
             }
             hudDirty_ = true;
             break;
@@ -256,10 +303,21 @@ void VideoPlayer::ProcessEvents() {
             UpdateSubtitleMargin(true);
             hudDirty_ = true;
             break;
+        case MPV_EVENT_PLAYBACK_RESTART:
+            started_ = true;
+            AskForCover();
+            break;
+        case MPV_EVENT_COMMAND_REPLY:
+            if (coverAsked_ != 0 && e->reply_userdata == coverAsked_ && e->error >= 0 && e->data) {
+                cover_ = pachiri_audio::ReadCover(&static_cast<mpv_event_command*>(e->data)->result, 1000);
+                for (size_t i = 0; i + 3 < cover_.px.size(); i += 4) std::swap(cover_.px[i], cover_.px[i + 2]); // to RGB
+                hudDirty_ = true;
+            }
+            break;
         case MPV_EVENT_END_FILE: {
             auto* ef = static_cast<mpv_event_end_file*>(e->data);
             if (ef && ef->reason == MPV_END_FILE_REASON_ERROR) {
-                errorText_ = "No se pudo reproducir este vídeo";
+                errorText_ = audio_ ? "No se pudo reproducir este audio" : "No se pudo reproducir este vídeo";
                 const char* why = mpvf::mpv_error_string(ef->error);
                 if (why && *why) errorText_ += std::string(" (") + why + ")";
                 loaded_ = false;
@@ -286,6 +344,7 @@ bool VideoPlayer::WantsFrame() {
 void VideoPlayer::Render(Renderer& r, int pxW, int pxH, float scale) {
     winW_ = pxW / scale;
     winH_ = pxH / scale;
+    scale_ = scale;
     if (rctx_) {
         // The thumbnail strip, when shown, keeps the bottom of the window: the video stays above it
         double inset = host_.bottomInset ? host_.bottomInset() : 0.0;
@@ -302,9 +361,54 @@ void VideoPlayer::Render(Renderer& r, int pxW, int pxH, float scale) {
         mpvf::mpv_render_context_render(rctx_, rp);
     }
     r.BeginFrame(pxW, pxH, scale);
+    if (audio_) DrawCard(r);
     DrawTop(r);
     DrawBottom(r);
     hudDirty_ = false;
+}
+
+// Audio: the card with the cover, where the video would be
+void VideoPlayer::DrawCard(Renderer& r) {
+    r.Clear(Palette::CanvasBg());
+    if (!coverTex_.id && !cover_.empty()) {
+        coverTex_ = r.CreateTexture(cover_.w, cover_.h, cover_.px.data(), true);
+        cover_ = {};
+    }
+    const std::string title = title_.empty() ? std::filesystem::path(path_).stem().string() : title_;
+    const float W = winW_, H = winH_;
+    const float textH = 30.0f + (artist_.empty() ? 0.0f : 24.0f) + (album_.empty() ? 0.0f : 22.0f);
+    const float top = kTopBarH + 16.0f, bottom = H - kControlsH - 12.0f; // between the title bar and the controls
+    float side = std::floor(std::min({ 400.0f, W - 64.0f, bottom - top - textH - 24.0f }));
+    if (side < 72.0f) side = 0.0f; // a very small window: only the text
+    float cw = side, ch = side;
+    if (side > 0.0f && coverTex_.id) { // whole, although it is not square
+        const float k = side / (float)std::max(coverTex_.w, coverTex_.h);
+        cw = std::max(1.0f, std::round(coverTex_.w * k));
+        ch = std::max(1.0f, std::round(coverTex_.h * k));
+    }
+    float y = std::floor(std::max(top, (top + bottom - ch - (side > 0.0f ? 24.0f : 0.0f) - textH) * 0.5f));
+    if (side > 0.0f) {
+        const float x = std::floor((W - cw) * 0.5f), radius = 12.0f;
+        const RectF rc(x, y, x + cw, y + ch);
+        if (coverTex_.id) {
+            r.DrawTextureRect(coverTex_, rc, 1.0f, Renderer::Filter::Smooth);
+            // Its corners, rounded: a frame of the color of the background, whose inner edge is the one of the cover
+            const float w = 8.0f;
+            r.StrokeRoundRect(RectF(rc.l - w * 0.5f, rc.t - w * 0.5f, rc.r + w * 0.5f, rc.b + w * 0.5f), radius + w * 0.5f, w, Palette::CanvasBg());
+        } else {
+            r.FillRoundRect(rc, radius, Palette::SurfaceSolid());
+            Icons::Note(r, rc.CX(), rc.CY(), side * 0.42f, Palette::Border());
+        }
+        y += ch + 24.0f;
+    }
+    auto line = [&](const std::string& text, Font f, float h, Color c) {
+        if (text.empty()) return;
+        r.Text(f, text, RectF(28.0f, y, std::max(29.0f, W - 28.0f), y + h), c, HAlign::Center, VAlign::Center, true);
+        y += h;
+    };
+    line(title, Font::Song, 30.0f, Palette::TextPrimary());
+    line(artist_, Font::Artist, 24.0f, Palette::IconNormal());
+    line(album_, Font::Artist, 22.0f, Palette::TextMuted());
 }
 
 void VideoPlayer::AfterSwap() {
@@ -444,7 +548,7 @@ void VideoPlayer::CycleTrack(const char* type, const char* what) {
     std::vector<const TrackInfo*> list;
     for (auto& t : tracks_) if (t.type == type) list.push_back(&t);
     bool isSub = !strcmp(type, "sub");
-    if (list.empty()) { Toast(std::string(isSub ? "Este vídeo no tiene subtítulos" : "Este vídeo no tiene audio")); return; }
+    if (list.empty()) { Toast(isSub ? "Este vídeo no tiene subtítulos" : audio_ ? "No hay otras pistas" : "Este vídeo no tiene audio"); return; }
     int cur = -1;
     for (size_t i = 0; i < list.size(); ++i) if (list[i]->selected) cur = (int)i;
     int next = cur + 1;
@@ -502,7 +606,7 @@ void VideoPlayer::ShowContextMenu(float x, float y) {
     items.push_back({ 1, (paused_ || eof_) ? "Reproducir" : "Pausa", "Espacio" });
     items.push_back({ 2, fs ? "Salir de pantalla completa" : "Pantalla completa", "F" });
     items.push_back(sep);
-    items.push_back({ 3, "Subtítulos…", "S" });
+    if (!audio_) items.push_back({ 3, "Subtítulos…", "S" });
     if (CountTracks("audio") > 1) items.push_back({ 4, "Pista de audio…", "A" });
     items.push_back({ 5, "Velocidad…" });
     if (CanZoom()) {
@@ -555,8 +659,8 @@ std::vector<VideoPlayer::HudItem> VideoPlayer::BottomItems() const {
     addRight(ItemFullscreen, 34.0f, "Pantalla completa (F)");
     addRight(ItemSpeed, 48.0f, "Velocidad");
     if (CountTracks("audio") > 1) addRight(ItemAudio, 34.0f, "Pista de audio (A)");
-    addRight(ItemSubs, 34.0f, "Subtítulos (S)");
-    if (multi) addRight(ItemThumbs, 34.0f, "Miniaturas (B)");
+    if (!audio_) addRight(ItemSubs, 34.0f, "Subtítulos (S)");
+    if (multi && !audio_) addRight(ItemThumbs, 34.0f, "Miniaturas (B)");
     return items;
 }
 
@@ -573,9 +677,9 @@ void VideoPlayer::DrawTop(Renderer& r) {
     float a = hudAlpha_;
     float W = winW_;
     if (a >= 0.01f) {
-        r.FillRectGradientV(RectF(0, 0, W, 58.0f), Color(0, 0, 0, 0.72f * a), Color(0, 0, 0, 0));
+        if (!audio_) r.FillRectGradientV(RectF(0, 0, W, 58.0f), Color(0, 0, 0, 0.72f * a), Color(0, 0, 0, 0));
         std::string header = std::filesystem::path(path_).filename().string();
-        if (width_ > 0 && height_ > 0) header += "   ·   " + std::to_string(width_) + " × " + std::to_string(height_);
+        if (width_ > 0 && height_ > 0 && !audio_) header += "   ·   " + std::to_string(width_) + " × " + std::to_string(height_);
         if (IsZoomed()) header += "   ·   " + std::to_string((int)std::lround(zoom_ * FitScale() * 100.0)) + " %";
         std::string idx = host_.indexText ? host_.indexText() : "";
         if (!idx.empty()) header += "   ·   " + idx;
@@ -625,7 +729,7 @@ void VideoPlayer::DrawBottom(Renderer& r) {
     if (a < 0.01f) { menu_.Draw(r, winW_, winH_); return; }
     float W = winW_;
     float top = AreaH() - kBotH;
-    r.FillRectGradientV(RectF(0, top, W, top + kBotH), Color(0, 0, 0, 0), Color(0, 0, 0, 0.72f * a));
+    if (!audio_) r.FillRectGradientV(RectF(0, top, W, top + kBotH), Color(0, 0, 0, 0), Color(0, 0, 0, 0.72f * a));
     auto items = BottomItems();
     const HudItem* hovered = nullptr;
     for (auto& it : items) if (hoverItem_ == it.id) hovered = &it;
@@ -706,7 +810,7 @@ void VideoPlayer::Activity() {
 bool VideoPlayer::HudWanted(uint64_t now) const {
     bool overTop = mouseInside_ && mouseY_ >= 0 && mouseY_ < kTopH;
     bool overBottom = mouseInside_ && mouseY_ > AreaH() - kControlsH - 6.0f && mouseY_ < AreaH();
-    return !loaded_ || paused_ || eof_ || menu_.IsOpen() || draggingSeek_ || draggingVolume_ || !errorText_.empty() ||
+    return audio_ || !loaded_ || paused_ || eof_ || menu_.IsOpen() || draggingSeek_ || draggingVolume_ || !errorText_.empty() ||
            overTop || overBottom || (now - lastActivity_ < 2200);
 }
 
@@ -715,6 +819,7 @@ bool VideoPlayer::ShowCursor() const { return hudAlpha_ > 0.01f || menu_.IsOpen(
 bool VideoPlayer::Animating() const {
     uint64_t now = SDL_GetTicks();
     float target = HudWanted(now) ? 1.0f : 0.0f;
+    if (audio_) return std::fabs(hudAlpha_ - target) > 0.001f || toastAlpha_ > 0.0f; // the controls never hide
     return zoomAnim_ || std::fabs(hudAlpha_ - target) > 0.001f || toastAlpha_ > 0.0f ||
            (target > 0.5f && loaded_ && !paused_ && !eof_) || (now - lastActivity_ < 2300);
 }
@@ -745,7 +850,7 @@ bool VideoPlayer::Tick(uint64_t now) {
 }
 
 void VideoPlayer::UpdateSubtitleMargin(bool force) {
-    if (!mpv_) return;
+    if (!mpv_ || audio_) return;
     bool raise = HudWanted(SDL_GetTicks());
     if (!force && raise == subsRaised_) return;
     subsRaised_ = raise;
@@ -984,16 +1089,16 @@ bool VideoPlayer::Key(SDL_Keycode k, bool ctrl, bool shift) {
     case SDLK_PAGEUP: if (host_.navigate) host_.navigate(-1); return true;
     case SDLK_PAGEDOWN: if (host_.navigate) host_.navigate(+1); return true;
     case SDLK_COMMA: case SDLK_LESS:
-        if (shift || k == SDLK_LESS) SetSpeed(speed_ - 0.25); else { Command({ "frame-back-step" }); Activity(); }
+        if (shift || k == SDLK_LESS) SetSpeed(speed_ - 0.25); else if (!audio_) { Command({ "frame-back-step" }); Activity(); }
         return true;
     case SDLK_PERIOD: case SDLK_GREATER: case SDLK_COLON:
-        if (shift || k != SDLK_PERIOD) SetSpeed(speed_ + 0.25); else { Command({ "frame-step" }); Activity(); }
+        if (shift || k != SDLK_PERIOD) SetSpeed(speed_ + 0.25); else if (!audio_) { Command({ "frame-step" }); Activity(); }
         return true;
     case SDLK_PLUS: case SDLK_KP_PLUS: case SDLK_EQUALS: ZoomBy(1.25, 0.0, 0.0); return true;
     case SDLK_MINUS: case SDLK_KP_MINUS: ZoomBy(1.0 / 1.25, 0.0, 0.0); return true;
     case SDLK_0: case SDLK_KP_0: ZoomFit(); return true;
     case SDLK_1: case SDLK_KP_1: Zoom100(); return true;
-    case SDLK_S: if (!ctrl) { CycleTrack("sub", "Subtítulos"); return true; } return false;
+    case SDLK_S: if (!ctrl && !audio_) { CycleTrack("sub", "Subtítulos"); return true; } return false;
     case SDLK_A: if (!ctrl) { CycleTrack("audio", "Audio"); return true; } return false;
     default: return false;
     }

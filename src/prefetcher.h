@@ -1,5 +1,6 @@
 #pragma once
 
+#include "cloud_file.h"
 #include "image_loader.h"
 
 #include <atomic>
@@ -244,4 +245,83 @@ private:
     std::unique_ptr<Job> pending_;
     std::wstring failError_;
     std::unique_ptr<LoadedImage> ready_;
+};
+
+// Opens a photo that is not in this PC (see cloud_file.h) without stopping the window while Windows brings it. Each one
+// has a thread of its own, which can be left behind: one that is stuck waiting for a phone does not hold the next photo.
+class AwayLoader {
+public:
+    ~AwayLoader() { Cancel(); }
+
+    // `msg` is posted to the window when it is there, or when it is known that it will not be
+    void Start(HWND hwnd, UINT msg, const std::wstring& path, const LoadOptions& opt) {
+        Cancel();
+        auto job = std::make_shared<Job>();
+        job->path = path;
+        job->opt = opt;
+        job_ = job;
+        std::thread([job, hwnd, msg]() {
+            HANDLE self = nullptr;
+            DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &self, 0, FALSE, DUPLICATE_SAME_ACCESS);
+            job->thread = self;
+            HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            {
+                ComPtr<IWICImagingFactory> wic;
+                CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic));
+                const std::wstring place = pachiri_cloud::Place(job->path);
+                const DWORD error = pachiri_cloud::Bring(job->path, job->cancel, job->percent);
+                if (error == ERROR_SUCCESS) {
+                    job->ok = LoadImageFile(wic.Get(), job->path, job->image, job->opt);
+                } else {
+                    job->image.path = job->path;
+                    job->image.error = pachiri_cloud::WhyNot(error, place);
+                    job->image.unreadable = true;
+                }
+            }
+            if (SUCCEEDED(co)) CoUninitialize();
+            {
+                std::lock_guard<std::mutex> lk(job->mtx); // Cancel may be using it
+                job->thread = nullptr;
+            }
+            if (self) CloseHandle(self);
+            job->done = true;
+            if (!job->cancel) PostMessageW(hwnd, msg, 0, 0);
+        }).detach();
+    }
+
+    // It is no longer wanted: whatever it is waiting for, it stops waiting
+    void Cancel() {
+        if (!job_) return;
+        job_->cancel = true;
+        {
+            std::lock_guard<std::mutex> lk(job_->mtx);
+            if (job_->thread) CancelSynchronousIo(job_->thread);
+        }
+        job_.reset();
+    }
+
+    bool Waiting() const { return job_ != nullptr; }
+    int Percent() const { return job_ ? job_->percent.load() : 0; }
+
+    // True when the photo asked for is ready, or has failed (`ok`)
+    bool Take(LoadedImage& out, bool& ok) {
+        if (!job_ || !job_->done) return false;
+        out = std::move(job_->image);
+        ok = job_->ok;
+        job_.reset();
+        return true;
+    }
+
+private:
+    struct Job {
+        std::wstring path;
+        LoadOptions opt;
+        std::atomic<bool> cancel{ false }, done{ false };
+        std::atomic<int> percent{ 0 };
+        std::mutex mtx;
+        HANDLE thread = nullptr;
+        LoadedImage image; // after `done`
+        bool ok = false;
+    };
+    std::shared_ptr<Job> job_;
 };

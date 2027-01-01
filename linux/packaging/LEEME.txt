@@ -1,4 +1,4 @@
-Pachiri — visor de fotos y vídeos ligero y rápido
+Pachiri — visor ligero y rápido de fotos, vídeos y audios
 https://github.com/dusthandler/Pachiri
 
 INSTALARLO
@@ -8,13 +8,13 @@ INSTALARLO
      «Abrir con». Es solo para tu usuario y no pide contraseña. Después puedes borrar esta carpeta.
   3. Pulsa «Usarlo por defecto» si quieres que tus fotos y vídeos se abran siempre con él.
 
-  También funciona sin instalar: ábrelo desde esta carpeta y arrastra una foto o un vídeo a la ventana.
+  También funciona sin instalar: ábrelo desde esta carpeta y arrastra a la ventana una foto, un vídeo o un audio.
 
 ACTUALIZARLO
   Descarga la versión nueva, ábrela y pulsa «Actualizar». Conserva tus ajustes.
 
 DESDE LA TERMINAL
-  ./pachiri foto.jpg          Abre una foto o un vídeo
+  ./pachiri foto.jpg          Abre una foto, un vídeo o un audio
   ./pachiri --instalar        Lo instala (o lo actualiza)
   ./pachiri --predeterminado  Lo mismo, y tus fotos y vídeos se abrirán con él
   ./pachiri --desinstalar     Lo quita, con sus ajustes. Si ya has borrado esta carpeta:
@@ -30,7 +30,8 @@ ATAJOS
   B  miniaturas                  I  información           T  fondo de transparencia
   J  juntar o separar cada RAW y su JPG
   F  pantalla completa           Supr  a la Papelera      Ctrl+E  mostrar en la carpeta
-  Vídeo: Espacio pausa, ← → 5 s, ↑ ↓ volumen, M silencio, S subtítulos, A audio, < > velocidad
+  Ctrl+P  imprimir la foto (con la ventana de imprimir de tu escritorio; si no sale, instala xdg-desktop-portal-gtk)
+  Vídeo y audio: Espacio pausa, ← → 5 s, ↑ ↓ volumen, M silencio, S subtítulos, A audio, < > velocidad
 
 LICENCIA
   Pachiri es software libre (GPL-3.0-or-later, ver LICENSE.txt). Las bibliotecas de la carpeta «lib» y sus

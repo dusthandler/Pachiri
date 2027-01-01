@@ -117,6 +117,32 @@ namespace UiIcons {
         Line(t, b, cx + 6.8f, cy - 4.8f, cx + 6.8f, cy + 2.6f, 1.35f);
     }
 
+    // Two notes joined by their beam, in a square of side `s`
+    inline void Note(ID2D1RenderTarget* t, ID2D1Brush* b, float cx, float cy, float s) {
+        const float stem = 0.062f * s;
+        Line(t, b, cx - 0.22f * s, cy - 0.40f * s, cx - 0.22f * s, cy + 0.32f * s, stem);
+        Line(t, b, cx + 0.34f * s, cy - 0.48f * s, cx + 0.34f * s, cy + 0.24f * s, stem);
+        Line(t, b, cx - 0.22f * s - stem * 0.5f, cy - 0.345f * s, cx + 0.34f * s + stem * 0.5f, cy - 0.425f * s, 0.13f * s);
+        for (const D2D1_POINT_2F head : { D2D1::Point2F(cx - 0.325f * s, cy + 0.33f * s), D2D1::Point2F(cx + 0.235f * s, cy + 0.25f * s) }) {
+            t->SetTransform(D2D1::Matrix3x2F::Rotation(-18.0f, head));
+            t->FillEllipse(D2D1::Ellipse(head, 0.145f * s, 0.108f * s), b);
+        }
+        t->SetTransform(D2D1::Matrix3x2F::Identity());
+    }
+
+    // A printer with its sheet
+    inline void Print(ID2D1RenderTarget* t, ID2D1Brush* b, float cx, float cy) {
+        Line(t, b, cx - 3.8f, cy - 2.4f, cx - 3.8f, cy - 6.6f, 1.35f);
+        Line(t, b, cx - 4.4f, cy - 6.6f, cx + 4.4f, cy - 6.6f, 1.35f);
+        Line(t, b, cx + 3.8f, cy - 6.6f, cx + 3.8f, cy - 2.4f, 1.35f);
+        Line(t, b, cx - 3.8f, cy + 3.6f, cx - 7.0f, cy + 3.6f, 1.35f);
+        Line(t, b, cx - 7.0f, cy + 3.6f, cx - 7.0f, cy - 2.4f, 1.35f);
+        Line(t, b, cx - 7.6f, cy - 2.4f, cx + 7.6f, cy - 2.4f, 1.35f);
+        Line(t, b, cx + 7.0f, cy - 2.4f, cx + 7.0f, cy + 3.6f, 1.35f);
+        Line(t, b, cx + 7.0f, cy + 3.6f, cx + 3.8f, cy + 3.6f, 1.35f);
+        t->DrawRectangle(D2D1::RectF(cx - 3.8f, cy + 1.2f, cx + 3.8f, cy + 6.6f), b, 1.35f);
+    }
+
     inline void Delete(ID2D1RenderTarget* t, ID2D1Brush* b, float cx, float cy) {
         Line(t, b, cx - 5.5f, cy - 4.0f, cx + 5.5f, cy - 4.0f, 1.4f);
         Line(t, b, cx - 2.2f, cy - 6.2f, cx + 2.2f, cy - 6.2f, 1.4f);

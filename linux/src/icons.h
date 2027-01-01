@@ -73,6 +73,33 @@ inline void Stack(Renderer& r, float cx, float cy, Color c) {
     r.Line(cx + 5.6f, cy - 6.0f, cx + 6.8f, cy - 4.8f, 1.35f, c);
 }
 
+// Two notes joined by their beam, in a square of side `s`
+inline void Note(Renderer& r, float cx, float cy, float s, Color c) {
+    const float stem = 0.062f * s;
+    r.Line(cx - 0.22f * s, cy - 0.35f * s, cx - 0.22f * s, cy + 0.32f * s, stem, c); // its ends are round: inside the beam
+    r.Line(cx + 0.34f * s, cy - 0.43f * s, cx + 0.34f * s, cy + 0.24f * s, stem, c);
+    const float x0 = cx - 0.22f * s - stem * 0.5f, x1 = cx + 0.34f * s + stem * 0.5f, y0 = cy - 0.345f * s, y1 = cy - 0.425f * s, h = 0.065f * s;
+    const PointF beam[4] = { { x0, y0 - h }, { x1, y1 - h }, { x1, y1 + h }, { x0, y0 + h } };
+    r.FillPolygon(beam, 4, c);
+    // The heads, a little tilted: a thick line with round ends
+    const float dx = 0.040f * s * std::cos(-0.314f), dy = 0.040f * s * std::sin(-0.314f);
+    for (const PointF head : { PointF{ cx - 0.325f * s, cy + 0.33f * s }, PointF{ cx + 0.235f * s, cy + 0.25f * s } })
+        r.Line(head.x - dx, head.y - dy, head.x + dx, head.y + dy, 0.212f * s, c);
+}
+
+// A printer with its sheet
+inline void Print(Renderer& r, float cx, float cy, Color c) {
+    r.Line(cx - 3.8f, cy - 2.4f, cx - 3.8f, cy - 6.6f, 1.35f, c);
+    r.Line(cx - 3.8f, cy - 6.6f, cx + 3.8f, cy - 6.6f, 1.35f, c);
+    r.Line(cx + 3.8f, cy - 6.6f, cx + 3.8f, cy - 2.4f, 1.35f, c);
+    r.Line(cx - 3.8f, cy + 3.6f, cx - 7.0f, cy + 3.6f, 1.35f, c);
+    r.Line(cx - 7.0f, cy + 3.6f, cx - 7.0f, cy - 2.4f, 1.35f, c);
+    r.Line(cx - 7.0f, cy - 2.4f, cx + 7.0f, cy - 2.4f, 1.35f, c);
+    r.Line(cx + 7.0f, cy - 2.4f, cx + 7.0f, cy + 3.6f, 1.35f, c);
+    r.Line(cx + 7.0f, cy + 3.6f, cx + 3.8f, cy + 3.6f, 1.35f, c);
+    r.StrokeRect(RectF(cx - 3.8f, cy + 1.2f, cx + 3.8f, cy + 6.6f), 1.35f, c);
+}
+
 inline void Delete(Renderer& r, float cx, float cy, Color c) {
     r.Line(cx - 5.5f, cy - 4.0f, cx + 5.5f, cy - 4.0f, 1.4f, c);
     r.Line(cx - 2.2f, cy - 6.2f, cx + 2.2f, cy - 6.2f, 1.4f, c);

@@ -4,22 +4,24 @@
 
 <h1 align="center">Pachiri</h1>
 
-<p align="center">Visor de fotos y vídeos ligero y rápido. Abre tus fotos y vídeos en un parpadeo.</p>
+<p align="center">Visor de fotos y vídeos ligero y rápido. Abre tus fotos y vídeos en un parpadeo, y también audios sueltos.</p>
 
 Pachiri (ぱちり) es, en japonés, el sonido de un parpadeo o del clic de una cámara. Funciona en **Windows** y
 **Linux**.
 
 Pachiri está escrito en C++ sin frameworks: en Windows directamente sobre Win32, Direct2D y WIC; en Linux sobre
 SDL3 y OpenGL, con la misma interfaz y los mismos atajos. Abre una foto al instante, pasa a la siguiente sin
-esperas y no deja nada corriendo en segundo plano. Cuando abres un vídeo, carga el motor de
+esperas y no deja nada corriendo en segundo plano. Cuando abres un vídeo o un audio, carga el motor de
 [mpv](https://mpv.io) (el mismo que usan muchos reproductores) y, al volver a una foto, lo cierra del todo: las
 fotos van igual de rápidas que si el vídeo no existiera.
 
 ## Qué hace
 
 **Fotos**
-- JPEG, PNG, WebP, GIF animado, BMP, TIFF (varias páginas), ICO, HEIC/HEIF y AVIF (en Windows, estos dos con
-  las extensiones gratuitas de la Microsoft Store; en Linux vienen incluidos).
+- JPEG, PNG, WebP, GIF animado, BMP, TIFF (varias páginas), ICO, HEIC/HEIF y AVIF. En Linux vienen todos incluidos. En
+  Windows, HEIC y AVIF los abre el propio Windows con sus extensiones de la Microsoft Store: la de HEIF y la de AV1 son
+  gratis, y la de HEVC, que es la que piden las fotos de los iPhone, cuesta alrededor de 1 €. Si te falta alguna, Pachiri
+  te dice cuál es y te lleva a ella.
 - **RAW** de Canon, Nikon, Sony, Fujifilm, Panasonic, Olympus, Pentax, Leica, Samsung, DJI, móviles (DNG)… Se abren
   tan rápido como un JPG, porque primero enseña el que la cámara guarda dentro, y se revelan cuando te acercas y a ese
   JPG le faltan píxeles. El archivo RAW nunca se toca: lo que giras o recortas se guarda aparte, en un JPG.
@@ -29,7 +31,10 @@ fotos van igual de rápidas que si el vídeo no existiera.
   Display P3 de los iPhone y de muchos Android, el Adobe RGB de las cámaras…
 - Zoom suave, 1:1 real, pantalla completa, tira de miniaturas y panel de información (tamaño, cámara, EXIF…).
 - Girar, voltear y recortar. Los giros de JPEG se guardan **sin pérdida** cuando es posible.
+- Imprimir, con la ventana de Windows para imprimir fotos o con la de tu escritorio en Linux.
 - Copiar al portapapeles y enviar a la Papelera.
+- Las fotos que están en la nube (OneDrive, iCloud…) o en el móvil y no en el PC también se abren: mientras llegan, la
+  ventana no se queda parada y dice por dónde van.
 
 **Vídeos**
 - Prácticamente cualquier formato: MP4, MKV, WebM, MOV, AVI, WMV, TS, MPG… con H.264, HEVC, VP9, AV1 y demás.
@@ -39,9 +44,14 @@ fotos van igual de rápidas que si el vídeo no existiera.
   recuerda.
 - Fotos y vídeos de una misma carpeta se recorren seguidos, con la tira de miniaturas también en los vídeos.
 
+**Audios**
+- MP3, M4A, FLAC, WAV, OGG, Opus (como las notas de voz de WhatsApp), WMA, AIFF… con la carátula, el título y el artista
+  si los llevan.
+- Van aparte de las fotos: desde un audio se pasa al siguiente audio de la carpeta, y desde una foto, a la siguiente foto.
+
 ## Atajos
 
-| Fotos | | Vídeos | |
+| Fotos | | Vídeos y audios | |
 |---|---|---|---|
 | ← → | Anterior / siguiente | Espacio | Reproducir / pausa |
 | Re Pág / Av Pág | Anterior / siguiente | ← → | −5 s / +5 s (Ctrl: 30 s, Mayús: 1 s) |
@@ -52,7 +62,8 @@ fotos van igual de rápidas que si el vídeo no existiera.
 | Ctrl+S | Guardar cambios | Mayús + , . | Más lenta / más rápida |
 | T / I | Fondo / información | Re Pág / Av Pág | Archivo anterior / siguiente |
 | J | Juntar / separar RAW y JPG | Clic / doble clic | Pausa / pantalla completa |
-| Clic | Mostrar / ocultar barra | Clic derecho | Menú |
+| Ctrl+P | Imprimir | Clic derecho | Menú |
+| Clic | Mostrar / ocultar barra | | |
 
 En los dos modos: **rueda** o **+ −** zoom (en vídeos, la rueda sobre la barra cambia el volumen),
 **arrastrar** para moverte con zoom, **0** ajustar a la ventana, **1** tamaño real, **B** miniaturas,
@@ -123,20 +134,20 @@ versiones y comprueba su huella SHA-256:
 ### Linux
 
 Requisitos: CMake, Ninja, un compilador de C++20 y las bibliotecas de desarrollo de SDL3, FreeType, libpng,
-libjpeg-turbo, libwebp, giflib, libtiff, libheif, libexif, lcms2, LibRaw, libmpv y FFmpeg. En Ubuntu 24.04 (SDL3 hay que
-compilarlo aparte si tu distribución no lo trae):
+libjpeg-turbo, libwebp, giflib, libtiff, libheif, libexif, lcms2, LibRaw, libmpv, FFmpeg, fontconfig y D-Bus. En Ubuntu
+24.04 (SDL3 hay que compilarlo aparte si tu distribución no lo trae):
 
 ```sh
 sudo apt install cmake ninja-build g++ libfreetype-dev libpng-dev libturbojpeg0-dev libwebp-dev libgif-dev \
     libtiff-dev libheif-dev libheif-plugin-libde265 libheif-plugin-dav1d libexif-dev liblcms2-dev libraw-dev \
-    libmpv-dev libavformat-dev libavcodec-dev libswscale-dev libavutil-dev
+    libmpv-dev libavformat-dev libavcodec-dev libswscale-dev libavutil-dev libfontconfig-dev libdbus-1-dev
 cd linux
 cmake -B build -G Ninja && cmake --build build
 ./build/pachiri foto.jpg
 ```
 
-libmpv, FFmpeg, LibRaw y lcms2 se cargan solo cuando hacen falta (el primer vídeo, el primer RAW, la primera foto en
-CMYK), como en Windows.
+libmpv, FFmpeg, LibRaw, lcms2, fontconfig y D-Bus se cargan solo cuando hacen falta (el primer vídeo, el primer RAW, la
+primera foto en CMYK, el primer nombre en japonés, la primera foto que imprimes), como en Windows.
 
 `linux/packaging/build-portable.sh` prepara la carpeta portable de las descargas. Usa un FFmpeg y un libmpv
 compilados solo con lo que un reproductor necesita (decodificadores, sin codificadores ni extras), con

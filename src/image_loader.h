@@ -8,7 +8,9 @@
 #include <shlwapi.h>
 #include <shlobj.h>
 
+#include "../shared/audio_files.h"
 #include "../shared/raw_files.h"
+#include "store_codecs.h"
 
 #include <atomic>
 #include <string>
@@ -85,7 +87,10 @@ struct LoadedImage {
     UINT srcFrameCount = 1;    // frames/pages in the file (multi-page TIFF, ICO sizes, GIF frames)
     UINT srcBitsPerChannel = 8;
     GUID container = GUID_NULL;
+    bool asStored = false;     // these are the pixels of the file as they are: neither turned nor with other colors
     std::wstring error;        // human readable reason when loading fails
+    bool unreadable = false;   // it failed because the file could not be read: trying again can help
+    std::wstring storeProduct; // it failed because Windows needs this extension of the Microsoft Store
 
     // Camera RAW files
     std::shared_ptr<const pachiri_raw::Info> raw; // data of the shot; null for everything else
@@ -142,13 +147,11 @@ inline bool IsVideoFile(const std::wstring& path) {
     return IsVideoExtension(std::filesystem::path(path).extension().wstring());
 }
 
-inline bool IsSupportedMediaExtension(const std::wstring& ext) {
-    return IsSupportedImageExtension(ext) || IsVideoExtension(ext) || pachiri_raw::IsRaw(ext);
-}
+// Videos and audio files: what mpv opens, not WIC
+inline bool IsPlayedFile(const std::wstring& path) { return IsVideoFile(path) || pachiri_audio::IsAudio(path); }
 
-inline bool NeedsStoreCodec(const std::wstring& path) {
-    std::wstring ext = ToLowerW(std::filesystem::path(path).extension().wstring());
-    return ext == L".heic" || ext == L".heif" || ext == L".avif";
+inline bool IsPictureExtension(const std::wstring& ext) { // or video
+    return IsSupportedImageExtension(ext) || IsVideoExtension(ext) || pachiri_raw::IsRaw(ext);
 }
 
 inline bool SamePathI(const std::wstring& a, const std::wstring& b) {
@@ -169,12 +172,16 @@ inline size_t FindPathIndex(const std::vector<std::wstring>& files, const std::w
     return 0;
 }
 
-inline std::vector<std::wstring> ListImagesInDirectory(const std::wstring& filePath) {
-    std::vector<std::wstring> files;
+// The files of a folder to go through with the arrows: photos and videos. Audio files are apart: they only come with
+// another one of them, or when there is nothing else in the folder
+inline std::vector<std::wstring> ListMedia(const std::wstring& fileOrFolder) {
+    std::vector<std::wstring> files, audios;
     std::error_code ec;
-    std::filesystem::path p(filePath);
-    std::filesystem::path dir = std::filesystem::is_directory(p, ec) ? p : p.parent_path();
+    std::filesystem::path p(fileOrFolder);
+    const bool isFolder = std::filesystem::is_directory(p, ec);
+    std::filesystem::path dir = isFolder ? p : p.parent_path();
     if (dir.empty()) return files;
+    const bool wantsAudio = !isFolder && pachiri_audio::IsAudio(fileOrFolder);
 
     std::wstring dirStr = dir.wstring();
     if (dirStr.back() != L'\\' && dirStr.back() != L'/') dirStr += L'\\';
@@ -189,11 +196,12 @@ inline std::vector<std::wstring> ListImagesInDirectory(const std::wstring& fileP
         // macOS leaves "._foto.jpg" companion files on USB drives: they are not images
         if (fd.cFileName[0] == L'.' && fd.cFileName[1] == L'_') continue;
         const wchar_t* ext = PathFindExtensionW(fd.cFileName);
-        if (ext && *ext && IsSupportedMediaExtension(ext)) {
-            files.push_back(dirStr + fd.cFileName);
-        }
+        if (!ext || !*ext) continue;
+        if (!wantsAudio && IsPictureExtension(ext)) files.push_back(dirStr + fd.cFileName);
+        else if ((wantsAudio || isFolder) && pachiri_audio::IsAudio(std::wstring(ext))) audios.push_back(dirStr + fd.cFileName);
     } while (FindNextFileW(h, &fd));
     FindClose(h);
+    if (files.empty()) files = std::move(audios);
 
     // Natural Explorer sort (e.g. img2 before img10)
     std::sort(files.begin(), files.end(), [](const std::wstring& a, const std::wstring& b) {
@@ -717,9 +725,7 @@ inline bool LoadAnimatedGif(IWICImagingFactory* wic, IWICBitmapDecoder* decoder,
 inline bool LoadImageStream(IWICImagingFactory* wic, IStream* stream, LoadedImage& out, const LoadOptions& opt, UINT orientation = 0) {
     ComPtr<IWICBitmapDecoder> decoder;
     if (FAILED(wic->CreateDecoderFromStream(stream, nullptr, WICDecodeMetadataCacheOnDemand, &decoder))) {
-        out.error = NeedsStoreCodec(out.path)
-            ? L"Falta la extensión de Microsoft Store para este formato (HEIF / HEVC o AV1)"
-            : L"Formato no reconocido o archivo dañado";
+        out.error = L"Formato no reconocido o archivo dañado";
         return false;
     }
 
@@ -800,6 +806,7 @@ inline bool LoadImageStream(IWICImagingFactory* wic, IStream* stream, LoadedImag
         return false;
     }
     if (!out.isPreview) { out.width = df.width; out.height = df.height; }
+    out.asStored = exifOpt == WICBitmapTransformRotate0 && managed.Get() == src.Get();
     out.frames.push_back(std::move(df));
     return true;
 }
@@ -820,6 +827,7 @@ inline bool LoadImageFile(IWICImagingFactory* wic, const std::wstring& path, Loa
     if (FAILED(SHCreateStreamOnFileEx(path.c_str(), STGM_READ | STGM_SHARE_DENY_NONE,
                                       FILE_ATTRIBUTE_NORMAL, FALSE, nullptr, &stream)) || !stream) {
         out.error = L"No se pudo leer el archivo";
+        out.unreadable = true;
         return false;
     }
 
@@ -828,7 +836,13 @@ inline bool LoadImageFile(IWICImagingFactory* wic, const std::wstring& path, Loa
         if (st.cbSize.QuadPart == 0) { out.error = L"El archivo está vacío"; return false; }
         out.fileSize = st.cbSize.QuadPart;
     }
-    return LoadImageStream(wic, stream.Get(), out, opt);
+    if (LoadImageStream(wic, stream.Get(), out, opt)) return true;
+    const auto missing = pachiri_codecs::Missing(path);
+    if (!missing.empty()) {
+        out.error = pachiri_codecs::Explain(missing);
+        out.storeProduct = missing.front()->product;
+    }
+    return false;
 }
 
 inline bool DecodeThumbnail(IWICImagingFactory* wic, const std::wstring& path, UINT maxW, UINT maxH, ThumbnailBitmapData& out) {

@@ -32,6 +32,7 @@ struct DecodedImage {
     color::Profile profile;      // of these pixels, when it was asked to leave their colors as they are in the file
     bool straight = false;       // not multiplied by their alpha (DecodeToSave)
     std::string error;           // empty on success
+    bool unreadable = false;     // it failed because the file could not be read: trying again can help
 
     // RAW files
     std::shared_ptr<const pachiri_raw::Info> raw; // data of the shot; null for everything else
@@ -62,7 +63,7 @@ void Downscale(const std::vector<uint8_t>& src, int w, int h, int maxW, int maxH
 std::string LowerExt(const std::string& path);
 bool IsImageExtension(const std::string& ext); // without the RAW ones: pachiri_raw::IsRaw
 bool IsVideoExtension(const std::string& ext);
-inline bool IsSupportedMedia(const std::string& path) {
+inline bool IsPictureFile(const std::string& path) { // or video
     std::string e = LowerExt(path);
     return IsImageExtension(e) || IsVideoExtension(e) || pachiri_raw::IsRaw(path);
 }

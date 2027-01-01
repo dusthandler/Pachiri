@@ -31,6 +31,17 @@ struct RectF {
 
 struct PointF { float x = 0, y = 0; };
 
+// Where the corners of a picture go (the top left one, and on clockwise) when it is turned in quarters, clockwise, and then
+// flipped horizontally, in the same order as Windows
+inline void PlaceCorners(const RectF& dst, int rot, bool flip, PointF out[4]) {
+    const PointF s[4] = { { dst.l, dst.t }, { dst.r, dst.t }, { dst.r, dst.b }, { dst.l, dst.b } };
+    for (int i = 0; i < 4; ++i) {
+        int k = (i + rot) % 4;
+        if (flip) { static const int mirror[4] = { 1, 0, 3, 2 }; k = mirror[k]; }
+        out[i] = s[k];
+    }
+}
+
 // Pure desaturated neutral dark gray palette, same values as the Windows version (ui_draw.h)
 namespace Palette {
     constexpr Color CanvasBg()     { return Color(0.078f, 0.078f, 0.078f, 1.0f); }  // #141414
@@ -56,7 +67,7 @@ namespace Palette {
     constexpr Color Shadow()       { return Color(0.0f, 0.0f, 0.0f, 0.44f); }
 }
 
-enum class Font { Ui, UiBold, TopTitle, Small, Section, Badge, Title, Time, Count };
+enum class Font { Ui, UiBold, TopTitle, Small, Section, Badge, Title, Time, Song, Artist, Count };
 enum class HAlign { Left, Center, Right };
 enum class VAlign { Top, Center };
 
@@ -135,6 +146,8 @@ private:
     };
     struct FaceInfo {
         void* face = nullptr;   // FT_Face
+        std::vector<void*> spare; // the ones of the system, for the characters that it does not have
+        bool bold = false;
         float sizeDip = 12.0f;
         float ascender = 0, descender = 0, height = 0; // pixels
         std::unordered_map<uint32_t, Glyph> glyphs;
@@ -144,6 +157,7 @@ private:
     void Flush();
     void SetImageTexture(GLuint id);
     void EnsureFaces();
+    void* SpareFace(FaceInfo& fi, uint32_t cp);
     const Glyph& GetGlyph(FaceInfo& fi, uint32_t cp);
     void ApplyScissor();
 

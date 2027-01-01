@@ -1,5 +1,6 @@
 #pragma once
 
+#include "cloud_file.h"
 #include "image_loader.h"
 
 #include <shobjidl.h>
@@ -203,7 +204,8 @@ private:
             // Primary: ultra-fast WIC DCT-scaled decode directly from current file + EXIF (never stale like Explorer thumbcache!)
             // Fallback: Windows Shell thumbnail extractor for exotic codecs
             // Videos: Explorer's own thumbnail (a frame of the video); images: fast WIC decode first
-            bool decoded = (!IsVideoFile(path) && wic && DecodeThumbnail(wic.Get(), path, dw, dh, data)) ||
+            // Photos that are not in this PC: only the Explorer's, so as not to bring them all just to fill the strip
+            bool decoded = (!IsVideoFile(path) && wic && !pachiri_cloud::IsAway(path) && DecodeThumbnail(wic.Get(), path, dw, dh, data)) ||
                            ShellThumbnail(path, dw, dh, data);
             if (decoded) {
                 bool shouldNotify = false;

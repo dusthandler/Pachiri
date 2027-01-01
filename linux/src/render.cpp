@@ -1,4 +1,5 @@
 #include "render.h"
+#include "system_fonts.h"
 
 #include <SDL3/SDL.h>
 #include <ft2build.h>
@@ -156,18 +157,20 @@ GLuint Compile(GLenum type, const char* src, std::string& err) {
     return s;
 }
 
-struct FontDef { const char* file; float sizeDip; };
+struct FontDef { const char* file; float sizeDip; bool bold = false; };
 // Same sizes as the Windows version (Segoe UI). Inter is a bit larger at the same size, so it is scaled down.
 constexpr float kInterScale = 0.93f;
 const FontDef kFonts[(int)Font::Count] = {
     { "Inter-Regular.ttf",  12.5f },   // Ui
-    { "Inter-SemiBold.ttf", 12.5f },   // UiBold
-    { "Inter-SemiBold.ttf", 12.5f },   // TopTitle
+    { "Inter-SemiBold.ttf", 12.5f, true }, // UiBold
+    { "Inter-SemiBold.ttf", 12.5f, true }, // TopTitle
     { "Inter-Regular.ttf",  11.5f },   // Small
-    { "Inter-SemiBold.ttf", 10.0f },   // Section
-    { "Inter-SemiBold.ttf",  8.5f },   // Badge
+    { "Inter-SemiBold.ttf", 10.0f, true }, // Section
+    { "Inter-SemiBold.ttf",  8.5f, true }, // Badge
     { "Inter-Light.ttf",    28.0f },   // Title
     { "Inter-Regular.ttf",  12.5f },   // Time (digits drawn with a fixed width)
+    { "Inter-SemiBold.ttf", 21.0f, true }, // Song
+    { "Inter-Regular.ttf",  14.0f },   // Artist
 };
 
 // Decodes one UTF-8 code point; advances i
@@ -272,12 +275,17 @@ bool Renderer::Init(const std::string& fontDir, std::string& error) {
         }
         faces_[i].face = face;
         faces_[i].sizeDip = kFonts[i].sizeDip * kInterScale;
+        faces_[i].bold = kFonts[i].bold;
     }
     return true;
 }
 
 void Renderer::Shutdown() {
-    for (auto& f : faces_) if (f.face) { FT_Done_Face((FT_Face)f.face); f.face = nullptr; }
+    for (auto& f : faces_) {
+        for (void* other : f.spare) FT_Done_Face((FT_Face)other);
+        f.spare.clear();
+        if (f.face) { FT_Done_Face((FT_Face)f.face); f.face = nullptr; }
+    }
     if (ft_) { FT_Done_FreeType((FT_Library)ft_); ft_ = nullptr; }
     if (atlas_) glDeleteTextures(1, &atlas_);
     if (vbo_) glDeleteBuffers(1, &vbo_);
@@ -549,6 +557,11 @@ void Renderer::DrawTextureRect(const Texture& t, const RectF& d, float opacity, 
 }
 
 // ---------------------------------------------------------------- text
+// For the fonts of the system: Inter's size is a little smaller, because its letters are bigger
+static void SetSpareSize(void* face, float interSize) {
+    FT_Set_Char_Size((FT_Face)face, 0, (FT_F26Dot6)std::lround(interSize / kInterScale * 64.0f), 72, 72);
+}
+
 void Renderer::EnsureFaces() {
     if (facesScale_ == scale_) return;
     Flush();
@@ -560,9 +573,24 @@ void Renderer::EnsureFaces() {
         fi.ascender = face->size->metrics.ascender / 64.0f;
         fi.descender = face->size->metrics.descender / 64.0f;
         fi.height = face->size->metrics.height / 64.0f;
+        for (void* other : fi.spare) SetSpareSize(other, fi.sizeDip * scale_);
         fi.glyphs.clear();
     }
     atlasX_ = atlasY_ = atlasRowH_ = 0;
+}
+
+// The font to write a character with when Inter does not have it
+void* Renderer::SpareFace(FaceInfo& fi, uint32_t cp) {
+    for (void* f : fi.spare) if (FT_Get_Char_Index((FT_Face)f, cp)) return f;
+    std::string file;
+    int index = 0;
+    FT_Face face = nullptr;
+    if (fi.spare.size() >= 8 || !SystemFonts::Find(cp, fi.bold, file, index)) return nullptr;
+    if (FT_New_Face((FT_Library)ft_, file.c_str(), index, &face)) return nullptr;
+    if (!FT_Get_Char_Index(face, cp)) { FT_Done_Face(face); return nullptr; }
+    SetSpareSize(face, fi.sizeDip * scale_);
+    fi.spare.push_back(face);
+    return face;
 }
 
 const Renderer::Glyph& Renderer::GetGlyph(FaceInfo& fi, uint32_t cp) {
@@ -570,7 +598,11 @@ const Renderer::Glyph& Renderer::GetGlyph(FaceInfo& fi, uint32_t cp) {
     if (it != fi.glyphs.end()) return it->second;
     Glyph g;
     FT_Face face = (FT_Face)fi.face;
-    if (face && !FT_Load_Char(face, cp, FT_LOAD_RENDER | FT_LOAD_TARGET_LIGHT)) {
+    FT_Int32 how = FT_LOAD_RENDER | FT_LOAD_TARGET_LIGHT;
+    if (face && cp > ' ' && !FT_Get_Char_Index(face, cp)) {
+        if (void* other = SpareFace(fi, cp)) { face = (FT_Face)other; how |= FT_LOAD_NO_BITMAP; }
+    }
+    if (face && !FT_Load_Char(face, cp, how)) {
         FT_GlyphSlot slot = face->glyph;
         const FT_Bitmap& bm = slot->bitmap;
         g.advance = slot->advance.x / 64.0f;

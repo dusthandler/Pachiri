@@ -1,9 +1,13 @@
 #pragma once
 // Video mode: libmpv draws the video into Pachiri's OpenGL window (render API) and the controls are drawn
 // on top with the same renderer. Same controls, shortcuts and behavior as the Windows version.
+//
+// Audio files are played here too, with the same controls: mpv only gives the sound, and where the video would be there
+// is a card with the cover, the title and the artist.
 
 #include "menu.h"
 #include "render.h"
+#include "../../shared/audio_files.h"
 
 #include <SDL3/SDL.h>
 #include <mpv/client.h>
@@ -36,6 +40,7 @@ public:
     bool Open(SDL_Window* win, const std::string& path, double volume, bool muted, double startAt, std::string& error);
     void Close();
     bool IsOpen() const { return mpv_ != nullptr; }
+    bool IsAudio() const { return audio_; }
     const std::string& Path() const { return path_; }
     double Position() const { return timePos_; }
 
@@ -74,6 +79,7 @@ private:
     float AreaH() const { return std::max(100.0f, winH_ - (host_.bottomInset ? host_.bottomInset() : 0.0f)); }
     std::vector<HudItem> BottomItems() const;
     std::vector<HudItem> TopItems() const;
+    void DrawCard(Renderer& r);
     void DrawTop(Renderer& r);
     void DrawBottom(Renderer& r);
     void DrawItemIcon(Renderer& r, Item id, float cx, float cy, Color c);
@@ -97,9 +103,13 @@ private:
     void ShowSpeedMenu(float x, float y);
     void ShowContextMenu(float x, float y);
     void ParseTracks(mpv_node* n);
+    bool StartDrawing(std::string& error);
+    void AskForCover();
+    void DropCover();
+    int ProgressPx(double t) const { return duration_ > 0.0 ? (int)std::lround((winW_ - 32.0f) * scale_ * std::clamp(t / duration_, 0.0, 1.0)) : 0; }
     void UpdateSubtitleMargin(bool force = false);
     // zoom & pan (same model as Windows: video-zoom is log2 of the zoom relative to fit)
-    bool CanZoom() const { return loaded_ && width_ > 0 && height_ > 0; }
+    bool CanZoom() const { return loaded_ && !audio_ && width_ > 0 && height_ > 0; }
     bool IsZoomed() const { return CanZoom() && std::fabs(zoom_ - 1.0) > 1e-3; }
     double FitScale() const;
     double MinZoom() const { return std::min(1.0, 1.0 / FitScale()); }
@@ -122,7 +132,15 @@ private:
     mpv_render_context* rctx_ = nullptr;
     mpv_opengl_drm_params_v2 gpu_{ -1, -1, -1, nullptr, -1 }; // the GPU mpv decodes on; used while rctx_ lives
     std::string path_;
-    float winW_ = 800, winH_ = 600;
+    float winW_ = 800, winH_ = 600, scale_ = 1.0f;
+
+    // audio
+    bool audio_ = false;                       // the player that is open is for audio files
+    std::string title_, artist_, album_;
+    pachiri_audio::Cover cover_;
+    Texture coverTex_;
+    uint64_t coverAsked_ = 0, coverCount_ = 0; // the request of the file that is open (0: not yet), and how many so far
+    bool started_ = false;
 
     // state from mpv
     bool loaded_ = false, paused_ = false, eof_ = false, muted_ = false;

@@ -15,12 +15,16 @@
 #include "../third_party/stb/stb_image.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <cstring>
 #include <fstream>
 #include <iterator>
 #include <new>
 #include <stdexcept>
+
+#include <fcntl.h>
+#include <unistd.h>
 
 namespace {
 
@@ -670,11 +674,36 @@ DecodedImage Decode(const std::string& path, int maxW, int maxH, bool firstFrame
     return out;
 }
 
+// A file that could not be read is not a damaged one. It happens with the ones of a phone, of the cloud or of the network
+void SayIfUnreadable(const std::string& path, DecodedImage& out) {
+    int why = 0;
+    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        std::vector<char> buf(256 * 1024);
+        ssize_t n = 0;
+        while ((n = read(fd, buf.data(), buf.size())) > 0) {}
+        if (n < 0) why = errno;
+        close(fd);
+    } else {
+        why = errno;
+    }
+    if (why == 0) return;
+    out.unreadable = true;
+    out.error = why == ENOENT ? "Este archivo ya no está."
+              : why == EACCES || why == EPERM ? "No tienes permiso para abrir este archivo."
+              : "No se ha podido leer. Si está en un móvil, en la nube o en la red, comprueba la conexión.";
+}
+
 DecodedImage DecodeSafely(const std::string& path, int maxW, int maxH, bool firstFrameOnly, bool develop, const std::atomic<bool>* cancel, bool keepColors) {
-    try { return Decode(path, maxW, maxH, firstFrameOnly, develop, cancel, keepColors); }
+    DecodedImage out;
+    try {
+        out = Decode(path, maxW, maxH, firstFrameOnly, develop, cancel, keepColors);
+        if (!out.error.empty() && !(cancel && *cancel)) SayIfUnreadable(path, out);
+        return out;
+    }
     catch (const std::bad_alloc&) {}
     catch (const std::length_error&) {}
-    DecodedImage out;
+    out = DecodedImage();
     out.error = "No hay memoria libre suficiente para esta imagen";
     return out;
 }

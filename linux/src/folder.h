@@ -2,6 +2,7 @@
 // Files of a folder that Pachiri can open, in "natural" order (2 before 10), like the Windows Explorer.
 
 #include "image_decode.h"
+#include "../../shared/audio_files.h"
 
 #include <algorithm>
 #include <cctype>
@@ -36,23 +37,27 @@ inline bool NaturalLess(const std::string& a, const std::string& b) {
     return a < b;
 }
 
-// Media files of the folder containing `file`, sorted. Hidden files are left out unless it is the one opened.
-inline std::vector<std::string> ListFolderMedia(const std::string& file) {
+// The files of a folder to go through with the arrows, sorted: photos and videos. Audio files are apart: they only come
+// with another one of them, or when there is nothing else in the folder. Hidden files are left out unless it is the one opened.
+inline std::vector<std::string> ListMedia(const std::string& fileOrFolder) {
     namespace fs = std::filesystem;
-    std::vector<std::string> out;
+    std::vector<std::string> out, audios;
     std::error_code ec;
-    fs::path p(file);
-    fs::path dir = p.parent_path();
+    const fs::path p(fileOrFolder);
+    const bool isFolder = fs::is_directory(p, ec);
+    fs::path dir = isFolder ? p : p.parent_path();
     if (dir.empty()) dir = ".";
-    std::string self = p.filename().string();
+    const std::string self = isFolder ? std::string() : p.filename().string();
+    const bool wantsAudio = !isFolder && pachiri_audio::IsAudio(fileOrFolder);
     for (fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
         std::error_code ec2;
         if (!it->is_regular_file(ec2)) continue;
         std::string name = it->path().filename().string();
         if (name.empty() || (name[0] == '.' && name != self)) continue;
-        if (!IsSupportedMedia(name)) continue;
-        out.push_back(it->path().string());
+        if (!wantsAudio && IsPictureFile(name)) out.push_back(it->path().string());
+        else if ((wantsAudio || isFolder) && pachiri_audio::IsAudio(name)) audios.push_back(it->path().string());
     }
+    if (out.empty()) out = std::move(audios);
     std::sort(out.begin(), out.end(), [](const std::string& a, const std::string& b) {
         return NaturalLess(fs::path(a).filename().string(), fs::path(b).filename().string());
     });

@@ -42,6 +42,7 @@
 #include "image_props.h"
 #include "thumb_worker.h"
 #include "prefetcher.h"
+#include "print.h"
 
 #pragma comment(lib, "d2d1.lib")
 #pragma comment(lib, "dwrite.lib")
@@ -70,6 +71,7 @@ constexpr UINT WM_APP_FULLRES_READY = WM_APP + 103;
 constexpr UINT WM_APP_VIDEO_NAV = WM_APP + 104;     // wParam: +1 / -1 (posted by the video controls)
 constexpr UINT WM_APP_SETUP_DONE = WM_APP + 105;    // wParam: 1 = installed, 0 = failed (see StartSetup)
 constexpr UINT WM_APP_SETUP_LAUNCHED = WM_APP + 106; // wParam: 1 = the installed copy is already opening
+constexpr UINT WM_APP_AWAY_READY = WM_APP + 107;    // a photo that was not in this PC is here, or is not coming
 
 using Microsoft::WRL::ComPtr;
 
@@ -170,7 +172,11 @@ enum class ToolAction {
     InfoToggle,
     Fullscreen,
     Delete,
+    Print,
     OpenFile,
+    // What can be done about a photo that did not open
+    Retry,
+    GetExtension,
     // Welcome screen of a copy that is not installed, or has just been
     SetupInstall,
     SetupDefaults,
@@ -207,6 +213,7 @@ enum class CropHandle {
 
 constexpr UINT_PTR TIMER_ANIM_GIF = 1;
 constexpr UINT_PTR TIMER_HUD_FADE = 2;
+constexpr UINT_PTR TIMER_AWAY = 3;
 
 constexpr float TOPBAR_HEIGHT = 36.0f;
 constexpr float WINBTN_W      = 44.0f;
@@ -229,10 +236,11 @@ public:
         if (cleanInit.size() >= 2 && cleanInit.front() == L'"' && cleanInit.back() == L'"') {
             cleanInit = cleanInit.substr(1, cleanInit.size() - 2);
         }
-        bool isInitDir = false;
+        bool isInitDir = false, isInitAway = false;
         if (!cleanInit.empty()) {
             DWORD attr = GetFileAttributesW(cleanInit.c_str());
             isInitDir = (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0);
+            isInitAway = pachiri_cloud::IsAway(attr); // the window opens first: see AwayLoader
         }
 
         GetLargestMonitorSize(previewMaxW_, previewMaxH_);
@@ -241,7 +249,7 @@ public:
         LoadedImage parallelDecoded;
         bool parallelOk = false;
         std::thread parallelDecodeThread;
-        if (!cleanInit.empty() && !isInitDir && !IsVideoFile(cleanInit)) {
+        if (!cleanInit.empty() && !isInitDir && !isInitAway && !IsPlayedFile(cleanInit)) {
             parallelDecodeThread = std::thread([&]() {
                 HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
                 ComPtr<IWICImagingFactory> wic;
@@ -874,9 +882,9 @@ private:
         std::filesystem::path p(cleanPath);
         if (std::filesystem::is_directory(p, ec)) {
             ++folderScanGen_; // a scan still running for a previously opened file must not overwrite this folder
-            auto files = ListImagesInDirectory(cleanPath);
+            auto files = ListMedia(cleanPath);
             if (files.empty()) {
-                ShowToast(L"No se encontraron imágenes en esta carpeta");
+                ShowToast(L"En esta carpeta no hay fotos, vídeos ni audios");
                 return;
             }
             TakeFolder(std::move(files), L"");
@@ -927,7 +935,7 @@ private:
         HWND targetHwnd = hwnd_;
         if (folderScanThread_.joinable()) folderScanThread_.join();
         folderScanThread_ = std::thread([this, cleanPath, scanGen, targetHwnd]() {
-            auto files = ListImagesInDirectory(cleanPath);
+            auto files = ListMedia(cleanPath);
             {
                 std::lock_guard<std::mutex> lk(folderScanMtx_);
                 if (scanGen != folderScanGen_) return;
@@ -975,8 +983,10 @@ private:
         currentFrame_ = 0;
         jpegRequested_ = fullResRequested_ = false;
         fullRes_.Cancel();
+        StopWaiting();
         loadFailed_ = false;
         loadErrorText_.clear();
+        errorAction_ = ToolAction::None;
 
         if (folderFiles_.empty() || currentIndex_ >= folderFiles_.size()) {
             image_ = LoadedImage{};
@@ -1000,7 +1010,7 @@ private:
             image_ = LoadedImage{};
             frameBitmaps_.clear();
         }
-        if (IsVideoFile(filePath)) {
+        if (IsPlayedFile(filePath)) {
             LoadVideoCurrent(filePath);
             return;
         }
@@ -1014,6 +1024,18 @@ private:
         const bool kept = sameShot && !ready.bitmaps.empty() && SamePathI(ready.image.path, filePath);
         // Use the background-prefetched decode if available (instant navigation)
         bool ok = kept || prefetcher_.TryTake(filePath, opts, loaded);
+        if (!ok && pachiri_cloud::IsAway(filePath)) {
+            // It is in the cloud, or in the phone: it can take a while, and the window does not wait for it
+            image_ = LoadedImage{};
+            image_.path = filePath;
+            frameBitmaps_.clear();
+            infoSections_.clear();
+            awayPlace_ = pachiri_cloud::Place(filePath);
+            away_.Start(hwnd_, WM_APP_AWAY_READY, filePath, opts);
+            SetTimer(hwnd_, TIMER_AWAY, 200, nullptr);
+            FinishLoading(deferGpuUpload);
+            return;
+        }
         if (!ok) {
             EnsureWicFactory();
             ok = wicFactory_ && LoadImageFile(wicFactory_.Get(), filePath, loaded, opts);
@@ -1030,19 +1052,30 @@ private:
                 else EnsureDeviceResources();
             }
         } else {
-            // Never keep showing the PREVIOUS photo: the index already points to this file, so
-            // Supr / Ctrl+S would act on a file you are not seeing. Show an explicit error instead.
-            loadFailed_ = true;
-            loadErrorText_ = loaded.error.empty() ? L"No se pudo abrir la imagen" : loaded.error;
-            image_ = LoadedImage{};
-            image_.path = filePath;
-            frameBitmaps_.clear();
-            infoSections_.clear();
+            ShowFailure(filePath, loaded);
         }
 
         PrefetchNextPhoto(opts);
         if (ok && sameShot && !turned) KeepView(oldW);
         else ResetViewFit();
+        FinishLoading(deferGpuUpload);
+    }
+
+    // Never keep showing the PREVIOUS photo: the index already points to this file, so
+    // Supr / Ctrl+S would act on a file you are not seeing. Show an explicit error instead.
+    void ShowFailure(const std::wstring& filePath, const LoadedImage& failed) {
+        loadFailed_ = true;
+        loadErrorText_ = failed.error.empty() ? L"No se pudo abrir la imagen" : failed.error;
+        errorProduct_ = failed.storeProduct;
+        errorAction_ = !failed.storeProduct.empty() ? ToolAction::GetExtension : failed.unreadable ? ToolAction::Retry : ToolAction::None;
+        image_ = LoadedImage{};
+        image_.path = filePath;
+        frameBitmaps_.clear();
+        infoSections_.clear();
+    }
+
+    // What comes after loading a photo, or after starting to wait for it
+    void FinishLoading(bool deferGpuUpload) {
         UpdateWindowTitle();
 
         if (image_.isAnimated && !image_.frames.empty() && !minimized_) {
@@ -1058,12 +1091,45 @@ private:
         }
     }
 
-    // Prefetch the next image in the direction the user is browsing (videos are never decoded ahead)
+    void StopWaiting() {
+        if (!away_.Waiting()) return;
+        away_.Cancel();
+        KillTimer(hwnd_, TIMER_AWAY);
+    }
+
+    // The photo that was in the cloud, or in the phone, is here. Or it is not coming
+    void OnAwayReady() {
+        LoadedImage loaded;
+        bool ok = false;
+        if (!away_.Take(loaded, ok)) return; // of a photo that is not the one on screen any more
+        KillTimer(hwnd_, TIMER_AWAY);
+        const std::wstring path = loaded.path;
+        if (ok) {
+            image_ = std::move(loaded);
+            if (rt_) UploadCurrentImageBitmaps();
+            else EnsureDeviceResources();
+            InvalidateThumbnailAt(currentIndex_); // now there is a file to make it from
+        } else {
+            ShowFailure(path, loaded);
+        }
+        ResetViewFit();
+        FinishLoading(false);
+    }
+
+    // After installing what was missing in the Store, and coming back to this window
+    void RetryIfFixed() {
+        if (!loadFailed_ || errorProduct_.empty() || image_.path.empty()) return;
+        const auto missing = pachiri_codecs::Missing(image_.path);
+        if (missing.empty() || missing.front()->product != errorProduct_) LoadCurrentIndex();
+    }
+
+    // Prefetch the next image in the direction the user is browsing (videos are never decoded ahead, and the photos that
+    // are not in this PC are not brought until they are wanted)
     void PrefetchNextPhoto(const LoadOptions& opts) {
         if (navDir_ == 0 || folderFiles_.size() <= 1) return;
         size_t n = folderFiles_.size();
-        size_t nextIdx = (currentIndex_ + n + (size_t)(navDir_ > 0 ? 1 : n - 1)) % n;
-        if (!IsVideoFile(folderFiles_[nextIdx])) prefetcher_.Request(folderFiles_[nextIdx], opts);
+        const std::wstring& next = folderFiles_[(currentIndex_ + n + (size_t)(navDir_ > 0 ? 1 : n - 1)) % n];
+        if (!IsPlayedFile(next) && !pachiri_cloud::IsAway(next)) prefetcher_.Request(next, opts);
     }
 
     bool VideoActive() const { return video_ && video_->IsActive(); }
@@ -1146,7 +1212,7 @@ private:
         if (!video_->Open(hwnd_, filePath, dpi_, settings_.videoVolume, settings_.videoMuted, err, startAt)) {
             video_->Close();
             loadFailed_ = true;
-            loadErrorText_ = err.empty() ? L"No se pudo abrir el vídeo" : err;
+            loadErrorText_ = err.empty() ? L"No se pudo abrir" : err;
         }
         SyncThumbWorker();
         PrefetchNextPhoto(DisplayLoadOptions());
@@ -1499,7 +1565,7 @@ private:
 
     void RefreshFolderKeepingCurrent(const std::wstring& newFile, bool jumpToNew) {
         std::wstring target = jumpToNew ? newFile : (currentIndex_ < folderFiles_.size() ? folderFiles_[currentIndex_] : newFile);
-        TakeFolder(ListImagesInDirectory(target), target);
+        TakeFolder(ListMedia(target), target);
         SetupThumbnailsForFolder();
         if (jumpToNew) LoadCurrentIndex();
     }
@@ -1512,6 +1578,7 @@ private:
     }
 
     void ToggleThumbnails() {
+        if (AudioActive()) return; // there is nothing to see of them
         if (VideoActive()) {
             // With a video open, B only shows/hides the strip for videos: the photo preference stays as it was
             videoStrip_ = !videoStrip_;
@@ -1716,6 +1783,7 @@ private:
 
     void DeleteCurrentToRecycleBin() {
         if (folderFiles_.empty() || currentIndex_ >= folderFiles_.size()) return;
+        if (away_.Waiting()) { ShowToast(L"Espera a que se abra antes de borrarla"); return; } // it has not been seen yet
         std::wstring path = folderFiles_[currentIndex_];
 
         // A playing video keeps its file open: stop the player first (resumed below if nothing is deleted)
@@ -1763,7 +1831,7 @@ private:
         }
 
         prefetcher_.Clear();
-        if (!left.empty()) TakeFolder(ListImagesInDirectory(left), left);
+        if (!left.empty()) TakeFolder(ListMedia(left), left);
         else folderFiles_.erase(folderFiles_.begin() + currentIndex_);
         if (currentIndex_ >= folderFiles_.size() && !folderFiles_.empty()) {
             currentIndex_ = folderFiles_.size() - 1;
@@ -1786,9 +1854,10 @@ private:
             for (const char* ext : pachiri_raw::kExtensions) raws += (raws.empty() ? L"*" : L";*") + std::wstring(ext, ext + strlen(ext));
             photos += L";" + raws;
             const std::wstring videos = L"*.mp4;*.m4v;*.mov;*.mkv;*.webm;*.avi;*.wmv;*.asf;*.flv;*.f4v;*.mpg;*.mpeg;*.m2v;*.ts;*.m2ts;*.mts;*.3gp;*.3g2;*.ogv;*.vob;*.divx";
-            std::wstring all;
-            const std::pair<std::wstring, std::wstring> kinds[] = { { L"Imágenes y vídeos", photos + L";" + videos }, { L"Imágenes", photos },
-                                                                    { L"Fotos RAW", raws }, { L"Vídeos", videos }, { L"Todos los archivos", L"*.*" } };
+            std::wstring audios, all;
+            for (const char* ext : pachiri_audio::kExtensions) audios += (audios.empty() ? L"*" : L";*") + std::wstring(ext, ext + strlen(ext));
+            const std::pair<std::wstring, std::wstring> kinds[] = { { L"Imágenes, vídeos y audios", photos + L";" + videos + L";" + audios }, { L"Imágenes", photos },
+                                                                    { L"Fotos RAW", raws }, { L"Vídeos", videos }, { L"Audios", audios }, { L"Todos los archivos", L"*.*" } };
             for (const auto& [name, types] : kinds) all += name + L'\0' + types + L'\0';
             return all;
         }();
@@ -1799,6 +1868,22 @@ private:
         if (GetOpenFileNameW(&ofn)) {
             OpenPathFast(buf);
         }
+    }
+
+    void PrintCurrent() {
+        if (image_.frames.empty() || image_.path.empty() || cropMode_) return;
+        EnsureWicFactory();
+        std::wstring file = image_.path, error;
+        const bool asItIs = pachiri_print::PrintsAsItIs(image_, rotationSteps_, flipH_);
+        if (!asItIs) {
+            SayWait(image_.raw && (image_.developed || !image_.jpegIsFull) ? L"Revelando el RAW…" : L"Preparando la foto para imprimir…");
+            if (!wicFactory_ || !pachiri_print::WriteCopy(wicFactory_.Get(), image_, currentFrame_, rotationSteps_, flipH_, file, error)) {
+                ShowToast(error.empty() ? L"No se pudo preparar la foto para imprimirla" : error);
+                return;
+            }
+        }
+        if (pachiri_print::OpenDialog(file, !asItIs)) ShowToast(L"Abriendo la ventana de imprimir…");
+        else ShowToast(L"No se pudo abrir la ventana de imprimir");
     }
 
     void RevealInExplorer() {
@@ -1966,8 +2051,8 @@ private:
         D2D1_SIZE_F sz = GetClientDips();
         BuildWindowButtons(sz);
 
-        if (image_.frames.empty() && loadFailed_) {
-            // Photo that could not be opened: browse on, or delete the broken file on purpose
+        if (image_.frames.empty() && (loadFailed_ || away_.Waiting())) {
+            // Photo that could not be opened, or that is on its way: browse on, or delete the broken file on purpose
             const float barH = 44.0f, btnS = 32.0f, gap = 3.0f, padX = 10.0f;
             float yCenter = sz.height - (GetViewportBottomMargin() + 18.0f) - barH * 0.5f;
             struct It { ToolAction act; float w; const wchar_t* tip; bool danger; };
@@ -1978,7 +2063,7 @@ private:
                 its.push_back({ ToolAction::None, 9.0f, L"", false });
             }
             its.push_back({ ToolAction::OpenFile, btnS, L"Abrir otro archivo (Ctrl+O)", false });
-            its.push_back({ ToolAction::Delete, btnS, L"Enviar este archivo a la Papelera (Supr)", true });
+            if (loadFailed_) its.push_back({ ToolAction::Delete, btnS, L"Enviar este archivo a la Papelera (Supr)", true });
             float totalW = padX * 2.0f;
             for (size_t i = 0; i < its.size(); ++i) totalW += its[i].w + (i + 1 < its.size() ? gap : 0.0f);
             float x = (sz.width - totalW) * 0.5f;
@@ -1994,6 +2079,17 @@ private:
                     buttons_.push_back(b);
                 }
                 cx += it.w + gap;
+            }
+            if (errorAction_ != ToolAction::None) { // what can be done about it, under the explanation
+                const D2D1_RECT_F vp = GetViewportRect();
+                const float w = errorAction_ == ToolAction::GetExtension ? 196.0f : 132.0f, y = (vp.top + vp.bottom) * 0.5f + 62.0f;
+                UiButton b;
+                b.action = errorAction_;
+                b.rect = D2D1::RectF((sz.width - w) * 0.5f, y, (sz.width + w) * 0.5f, y + 36.0f);
+                b.label = errorAction_ == ToolAction::GetExtension ? L"Verla en Microsoft Store" : L"Reintentar";
+                b.primary = true;
+                b.isText = true;
+                buttons_.push_back(b);
             }
             return;
         }
@@ -2125,15 +2221,22 @@ private:
         }
         items.push_back({ ToolAction::CheckerToggle, btnS, L"", L"Fondo transparencia (T)", settings_.showCheckerboard, true, false, false, false });
         items.push_back({ ToolAction::InfoToggle,    btnS, L"", L"Información (I)", settings_.showInfo, true, false, false, false });
+        items.push_back({ ToolAction::Print,         btnS, L"", L"Imprimir (Ctrl+P)", false, true, false, false, false });
         items.push_back({ ToolAction::Fullscreen,    btnS, L"", L"Pantalla completa (F)", fullscreen_, true, false, false, false });
         items.push_back({ ToolAction::None,          9.0f, L"|", L"", false, true, false, false, false });
         items.push_back({ ToolAction::Delete,        btnS, L"", HiddenBehind(image_.path).empty() ? L"Enviar a la Papelera (Supr)" : L"Enviar el RAW y el JPG a la Papelera (Supr)", false, true, false, false, true });
 
-        float totalW = padX * 2.0f;
-        for (size_t i = 0; i < items.size(); ++i) {
-            totalW += items[i].w;
-            if (i + 1 < items.size()) totalW += gap;
+        auto width = [&] {
+            float w = padX * 2.0f;
+            for (size_t i = 0; i < items.size(); ++i) w += items[i].w + (i + 1 < items.size() ? gap : 0.0f);
+            return w;
+        };
+        // In a narrow window, without the ones that can best be missed (their keys go on working)
+        for (const ToolAction spare : { ToolAction::Print, ToolAction::CheckerToggle, ToolAction::FlipH, ToolAction::InfoToggle, ToolAction::ThumbsToggle, ToolAction::RotateLeft }) {
+            if (width() <= sz.width - 12.0f) break;
+            items.erase(std::remove_if(items.begin(), items.end(), [&](const Item& it) { return it.act == spare; }), items.end());
         }
+        const float totalW = width();
         float x = (sz.width - totalW) * 0.5f;
         toolbarRect_ = D2D1::RectF(x, yCenter - barH * 0.5f, x + totalW, yCenter + barH * 0.5f);
 
@@ -2261,6 +2364,10 @@ private:
             UiIcons::Delete(rt_.Get(), brush_.Get(), cx, cy);
             break;
         }
+        case ToolAction::Print: {
+            UiIcons::Print(rt_.Get(), brush_.Get(), cx, cy);
+            break;
+        }
         default: break;
         }
     }
@@ -2276,8 +2383,9 @@ private:
         rt_->SetTransform(D2D1::Matrix3x2F::Identity());
         rt_->Clear(Palette::CanvasBg());
 
-        if (image_.frames.empty() && loadFailed_) {
-            DrawErrorState(sz);
+        if (image_.frames.empty() && (loadFailed_ || away_.Waiting())) {
+            if (loadFailed_) DrawErrorState(sz);
+            else DrawWaitingState(sz);
             if (settings_.showThumbnails && folderFiles_.size() > 1) DrawThumbnailStrip(sz);
             DrawSideChevrons();
             DrawTopOverlay(sz, 1.0f, 1.0f);
@@ -2330,21 +2438,21 @@ private:
         }
     }
 
-    bool VideoStripVisible() const { return videoStrip_ && folderFiles_.size() > 1; }
+    bool AudioActive() const { return VideoActive() && video_->IsAudio(); }
+    bool VideoStripVisible() const { return videoStrip_ && folderFiles_.size() > 1 && !(video_ && video_->IsAudio()); }
 
     // Thumbnail strip on/off for what is shown now: photos follow the saved preference; videos have their own
     // switch (hidden when a video is opened directly, same as the photos when you arrive from a photo)
-    bool StripOn() const { return VideoActive() ? videoStrip_ : settings_.showThumbnails; }
+    bool StripOn() const { return AudioActive() ? false : VideoActive() ? videoStrip_ : settings_.showThumbnails; }
 
     void SyncThumbWorker() { thumbWorker_.SetEnabled(StripOn()); }
 
-    void DrawErrorState(D2D1_SIZE_F sz) {
-        if (!EnsureTextFormats()) return;
+    // What there is instead of the photo: what happens, the name of the file and why
+    void DrawNotice(D2D1_SIZE_F sz, const std::wstring& title, const std::wstring& why) {
         D2D1_RECT_F vp = GetViewportRect();
         float cy = (vp.top + vp.bottom) * 0.5f;
 
         brush_->SetColor(Palette::TextPrimary());
-        std::wstring title = L"No se puede mostrar esta imagen";
         D2D1_RECT_F titleRc = D2D1::RectF(24.0f, cy - 52.0f, sz.width - 24.0f, cy - 16.0f);
         rt_->DrawTextW(title.c_str(), (UINT32)title.size(), tfUiBold_.Get(), titleRc, brush_.Get());
 
@@ -2353,8 +2461,27 @@ private:
         D2D1_RECT_F nameRc = D2D1::RectF(24.0f, cy - 14.0f, sz.width - 24.0f, cy + 10.0f);
         rt_->DrawTextW(name.c_str(), (UINT32)name.size(), tfUi_.Get(), nameRc, brush_.Get());
 
-        D2D1_RECT_F whyRc = D2D1::RectF(24.0f, cy + 12.0f, sz.width - 24.0f, cy + 36.0f);
-        rt_->DrawTextW(loadErrorText_.c_str(), (UINT32)loadErrorText_.size(), tfUi_.Get(), whyRc, brush_.Get());
+        const float w = (std::min)(sz.width - 48.0f, 560.0f); // it can take two lines
+        D2D1_RECT_F whyRc = D2D1::RectF((sz.width - w) * 0.5f, cy + 14.0f, (sz.width + w) * 0.5f, cy + 50.0f);
+        rt_->DrawTextW(why.c_str(), (UINT32)why.size(), tfUi_.Get(), whyRc, brush_.Get());
+    }
+
+    void DrawErrorState(D2D1_SIZE_F sz) {
+        if (!EnsureTextFormats()) return;
+        const bool audio = pachiri_audio::IsAudio(image_.path), video = IsVideoFile(image_.path);
+        DrawNotice(sz, audio ? L"No se puede reproducir este audio" : video ? L"No se puede reproducir este vídeo" : L"No se puede mostrar esta imagen", loadErrorText_);
+    }
+
+    void DrawWaitingState(D2D1_SIZE_F sz) {
+        if (!EnsureTextFormats()) return;
+        DrawNotice(sz, L"Descargando de " + awayPlace_ + L"…", awayPlace_ == pachiri_cloud::kPhone
+            ? L"Esta foto está en el móvil y no en el PC." : L"Esta foto no está guardada en el PC, solo en la nube.");
+        const D2D1_RECT_F vp = GetViewportRect();
+        const float y = (vp.top + vp.bottom) * 0.5f + 64.0f, w = 220.0f, x = (sz.width - w) * 0.5f;
+        brush_->SetColor(Palette::Border());
+        rt_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x, y, x + w, y + 4.0f), 2.0f, 2.0f), brush_.Get());
+        brush_->SetColor(Palette::PrimaryFill());
+        rt_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x, y, x + (std::max)(4.0f, w * (float)away_.Percent() / 100.0f), y + 4.0f), 2.0f, 2.0f), brush_.Get());
     }
 
     void DrawTopOverlay(D2D1_SIZE_F sz, float hudA, float winBtnsA) {
@@ -2410,10 +2537,10 @@ private:
         const bool done = setup_ == Setup::Done;
         const std::wstring title = done ? L"Pachiri " PACHIRI_WIDE(PACHIRI_VERSION) L" está instalado" : L"Pachiri";
         const std::wstring sub = done ? L"Ya puedes borrar la carpeta que descargaste."
-                                      : L"Arrastra una foto o un vídeo aquí, o pulsa Ctrl+O para abrir";
+                                      : L"Arrastra aquí una foto, un vídeo o un audio, o pulsa Ctrl+O para abrir";
         std::wstring note = setupNote_;
         if (setup_ == Setup::Offer) note = L"Lo añade al menú Inicio y a «Abrir con».\nEs solo para tu usuario y no pide permisos de administrador.";
-        if (setup_ == Setup::Incomplete) note = L"Para instalarlo y ver vídeos, descomprime antes todo el zip.";
+        if (setup_ == Setup::Incomplete) note = L"Para instalarlo, y para ver vídeos, descomprime antes todo el zip.";
         if (done && offerDefaults_) note = L"Se abrirá Configuración de Windows para que lo confirmes.";
 
         brush_->SetColor(Palette::TextPrimary());
@@ -3031,7 +3158,10 @@ private:
             case ToolAction::InfoToggle: ToggleInfo(); break;
             case ToolAction::Fullscreen: ToggleFullscreen(); break;
             case ToolAction::Delete: DeleteCurrentToRecycleBin(); break;
+            case ToolAction::Print: PrintCurrent(); break;
             case ToolAction::OpenFile: OpenFileDialog(); break;
+            case ToolAction::Retry: LoadCurrentIndex(); break;
+            case ToolAction::GetExtension: pachiri_codecs::OpenStore(hwnd_, errorProduct_); break;
             case ToolAction::SetupInstall: StartSetup(); break;
             case ToolAction::SetupDefaults: pachiri_setup::OpenDefaultAppsSettings(hwnd_); break;
             case ToolAction::CropAspectFree: SetCropAspect(0.0f); break;
@@ -3251,6 +3381,14 @@ private:
             OnFullResReady();
             return 0;
 
+        case WM_APP_AWAY_READY:
+            OnAwayReady();
+            return 0;
+
+        case WM_ACTIVATE:
+            if (LOWORD(wp) != WA_INACTIVE) RetryIfFixed();
+            break;
+
         case WM_APP_VIDEO_NAV:
             Navigate(wp ? 1 : -1);
             return 0;
@@ -3276,6 +3414,8 @@ private:
                 currentFrame_ = (currentFrame_ + 1) % image_.frames.size();
                 SetTimer(hwnd_, TIMER_ANIM_GIF, image_.frames[currentFrame_].delayMs, nullptr);
                 InvalidateRect(hwnd_, nullptr, FALSE);
+            } else if (wp == TIMER_AWAY) {
+                InvalidateRect(hwnd_, nullptr, FALSE); // how much of it is here
             } else if (wp == TIMER_HUD_FADE) {
                 bool needRepaint = false;
                 ULONGLONG now = GetTickCount64();
@@ -3497,7 +3637,8 @@ private:
             const bool onUi = y < TOPBAR_HEIGHT || y >= GetViewportRect().bottom || PtInRectF(toolbarRect_, x, y) ||
                               (settings_.showInfo && !image_.frames.empty() && PtInRectF(infoPanelRect_, x, y)) ||
                               (folderFiles_.size() > 1 && hudAlpha_ > 0.25f && (PtInRectF(ChevronRect(true), x, y) || PtInRectF(ChevronRect(false), x, y)));
-            if (cropMode_ || onUi || (image_.frames.empty() && !loadFailed_)) {
+            const bool onButton = image_.frames.empty() && std::any_of(buttons_.begin(), buttons_.end(), [&](const UiButton& b) { return PtInRectF(b.rect, x, y); });
+            if (cropMode_ || onUi || onButton || (image_.frames.empty() && !loadFailed_ && !away_.Waiting())) {
                 // Not on the photo: the second click is just another click (twice on "Siguiente" moves twice)
                 return WndProc(WM_LBUTTONDOWN, wp, lp);
             }
@@ -3644,12 +3785,17 @@ private:
                 case 'F': case VK_F11: ToggleFullscreen(); break;
                 case 'O': if (ctrl) OpenFileDialog(); break;
                 case 'E': if (ctrl) RevealInExplorer(); break;
+                case 'P': if (ctrl) PrintCurrent(); break;
                 case 'S':
                     if (ctrl) SaveCurrentTransform(!shift);
                     break;
                 case VK_DELETE: DeleteCurrentToRecycleBin(); break;
-                case VK_RETURN: // welcome screen: the bright button
-                    if (image_.frames.empty() && !loadFailed_ && !buttons_.empty() && buttons_[0].enabled) ExecuteAction(buttons_[0].action);
+                case VK_RETURN: // the bright button, in the welcome screen and when a photo does not open
+                    for (const UiButton& b : buttons_) {
+                        if (!image_.frames.empty() || !b.primary || !b.enabled) continue;
+                        ExecuteAction(b.action);
+                        break;
+                    }
                     break;
                 case VK_ESCAPE:
                     if (fullscreen_) ToggleFullscreen();
@@ -3660,6 +3806,7 @@ private:
         }
 
         case WM_CLOSE: {
+            StopWaiting();
             RememberWindow();
             CloseVideo(); // mpv's window lives inside ours: shut it down before destroying the parent
             DestroyWindow(hwnd_);
@@ -3710,6 +3857,10 @@ private:
     bool ncMaxPressed_ = false;
     bool loadFailed_ = false;
     std::wstring loadErrorText_;
+    ToolAction errorAction_ = ToolAction::None; // what can be done about it: trying again, or going to the Store...
+    std::wstring errorProduct_;                 // ...for this extension
+    AwayLoader away_;                           // the photo on screen, if it is not in this PC
+    std::wstring awayPlace_;
     Setup setup_ = Setup::None;     // welcome screen
     std::wstring setupNote_;
     std::wstring setupError_;       // written by setupThread_ before it posts WM_APP_SETUP_DONE
@@ -3818,6 +3969,13 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
             if (pachiri_setup::RunCommand(argc, argv, exitCode)) {
                 LocalFree(argv);
                 return exitCode;
+            }
+            const bool printed = wcscmp(argv[1], pachiri_print::kPrintAndDelete) == 0;
+            if (argc > 2 && (printed || wcscmp(argv[1], pachiri_print::kPrint) == 0)) {
+                const std::wstring file = argv[2];
+                LocalFree(argv);
+                pachiri_print::Run(file, printed);
+                return 0;
             }
             if (_wcsicmp(argv[1], L"--recien-instalado") == 0)
                 justInstalled = argc > 2 && GetTickCount64() - _wcstoui64(argv[2], nullptr, 10) < 120000;

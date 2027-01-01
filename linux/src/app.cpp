@@ -1,4 +1,4 @@
-// Pachiri for Linux: photo and video viewer. Same interface, shortcuts and behavior as the Windows version.
+// Pachiri for Linux: viewer of photos, videos and audio. Same interface, shortcuts and behavior as the Windows version.
 
 #include "details.h"
 #include "edit.h"
@@ -7,6 +7,7 @@
 #include "image_decode.h"
 #include "menu.h"
 #include "platform.h"
+#include "print.h"
 #include "render.h"
 #include "settings.h"
 #include "thumbs.h"
@@ -15,14 +16,15 @@
 #include <SDL3/SDL.h>
 #include <png.h>
 
-
 #include <algorithm>
 #include <atomic>
+#include <clocale>
 #include <cmath>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
 #include <filesystem>
+#include <langinfo.h>
 #include <list>
 #include <map>
 #include <memory>
@@ -33,7 +35,7 @@
 
 namespace fs = std::filesystem;
 
-#define PACHIRI_VERSION "1.1.0"
+#define PACHIRI_VERSION "1.2.0"
 
 namespace {
 
@@ -48,10 +50,12 @@ constexpr float THUMB_GAP = 8.0f;
 constexpr float THUMB_STEP = THUMB_W + THUMB_GAP;
 constexpr size_t MAX_THUMB_CACHE = 160;
 constexpr float RESIZE_BORDER = 6.0f;
+constexpr int64_t kWaitMs = 300; // what a photo can take to open before something is said
 
 enum class ToolAction {
     None, WinMinimize, WinMaximize, WinClose, Prev, Next, ZoomOut, ZoomReset, ZoomIn, RotateLeft, RotateRight, FlipH,
-    SaveEdit, CropToggle, ThumbsToggle, JoinToggle, CheckerToggle, InfoToggle, Fullscreen, Delete, OpenFile,
+    SaveEdit, CropToggle, ThumbsToggle, JoinToggle, CheckerToggle, InfoToggle, Print, Fullscreen, Delete, OpenFile,
+    Retry, // a photo that could not be read
     SetupInstall, SetupDefaults, // welcome screen of a copy that is not installed, or has just been
     CropAspectFree, CropAspect1_1, CropAspect16_9, CropAspect4_3, CropSaveCopy, CropOverwrite, CropCancel
 };
@@ -65,6 +69,9 @@ struct UiButton {
 
 enum class CropHandle { None, Move, NewBox, N, S, E, W, NE, NW, SE, SW };
 enum class StripContext { Photo, Opened, Video };
+
+// What mpv opens: videos and audio files
+bool IsPlayed(const std::string& path) { return IsVideoExtension(LowerExt(path)) || pachiri_audio::IsAudio(path); }
 
 Uint32 g_wakeEvent = 0;
 std::atomic<bool> g_wakePending{ false };
@@ -126,6 +133,11 @@ public:
             }
         }
         cv_.notify_one();
+    }
+    // The image to show now has come another way
+    void NotNeeded() {
+        std::lock_guard<std::mutex> lk(mu_);
+        q_.erase(std::remove_if(q_.begin(), q_.end(), [](const DecodeJob& x) { return !x.prefetch; }), q_.end());
     }
     // Nothing of what was asked for is wanted any more, not even what is being done
     void Cancel() {
@@ -194,7 +206,8 @@ private:
     float W() const { return winWdip_; }
     float H() const { return winHdip_; }
     bool VideoActive() const { return video_ && video_->IsOpen(); }
-    bool StripOn() const { return VideoActive() ? videoStrip_ : settings_.showThumbnails; }
+    bool AudioActive() const { return VideoActive() && video_->IsAudio(); }
+    bool StripOn() const { return AudioActive() ? false : VideoActive() ? videoStrip_ : settings_.showThumbnails; }
     bool StripVisible() const { return StripOn() && !cropMode_ && files_.size() > 1; }
     bool Hidden() const { return (SDL_GetWindowFlags(win_) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)) != 0; }
     bool HasImage() const { return img_ && !img_->frames.empty() && tex_.id; }
@@ -229,7 +242,7 @@ private:
 
     // ---- files
     void OpenPath(const std::string& path);
-    std::vector<std::string> ListFolder(const std::string& file, pachiri_raw::Twins<char>& twins) const;
+    std::vector<std::string> ListFolder(const std::string& fileOrFolder, pachiri_raw::Twins<char>& twins) const;
     void RefreshFolderKeepingCurrent(const std::string& file);
     void LoadCurrentIndex();
     void Navigate(int delta);
@@ -266,6 +279,7 @@ private:
     void DeleteCurrent();
     void OpenFileDialog();
     void RevealCurrent();
+    void PrintCurrent();
     void ShowToast(const std::string& t);
     void SayWait(const std::string& t);
     void RequestClose();
@@ -288,6 +302,7 @@ private:
     void StartSetup();
     void CheckSetupDone();
     void DrawErrorState();
+    void DrawNotice(const std::string& title, const std::string& why);
     void DrawImageCanvas();
     void DrawCropOverlay();
     RectF ChevronRect(bool left) const;
@@ -357,8 +372,11 @@ private:
     size_t frame_ = 0;
     uint64_t nextFrameAt_ = 0;
     bool loadFailed_ = false;
+    bool canRetry_ = false;       // it failed because the file could not be read
     std::string loadError_;
     std::string pendingPath_;     // image being decoded to be shown
+    uint64_t pendingSince_ = 0;
+    bool waiting_ = false;        // it is taking long (it may come from a phone or from the network): imgPath_ is already that one
     uint64_t token_ = 0;
     bool jpegRequested_ = false, fullResRequested_ = false; // of the image on screen: the whole JPEG of a RAW, and full size
     std::list<std::pair<std::string, std::shared_ptr<DecodedImage>>> cache_; // prefetched images
@@ -497,6 +515,8 @@ void App::Shutdown() {
     if (setupThread_.joinable()) setupThread_.join(); // closed while installing: let it finish
     SaveWindowState();
     CloseVideo();
+    if (Print::Busy()) SDL_HideWindow(win_); // closed while sending a photo to the printer: the same
+    Print::Finish();
     fullDecoder_.Cancel();
     thumbs_.Stop();
     decoder_.Stop();
@@ -568,10 +588,9 @@ int App::Run() {
         if (anim || dirty_) timeout = 0;
         else {
             if (nextFrameAt_ && !Hidden()) timeout = (int)std::max<int64_t>(1, (int64_t)nextFrameAt_ - (int64_t)now);
-            if (toastAlpha_ > 0.0f && !VideoActive()) {
-                int t = (int)std::max<int64_t>(1, 2000 - (int64_t)(now - toastTick_));
-                timeout = timeout < 0 ? t : std::min(timeout, t);
-            }
+            auto wakeIn = [&](int64_t ms) { const int t = (int)std::max<int64_t>(1, ms); timeout = timeout < 0 ? t : std::min(timeout, t); };
+            if (toastAlpha_ > 0.0f && !VideoActive()) wakeIn(2000 - (int64_t)(now - toastTick_));
+            if (!pendingPath_.empty() && !waiting_) wakeIn(kWaitMs - (int64_t)(now - pendingSince_));
         }
         SDL_Event e;
         if (anim) {
@@ -667,11 +686,11 @@ void App::SetZoom100() {
 // ================================================================================================
 // Files and loading
 // ================================================================================================
-// The files of the folder where `file` is, with each photo once if the user wants RAW and JPG together
-std::vector<std::string> App::ListFolder(const std::string& file, pachiri_raw::Twins<char>& twins) const {
-    std::vector<std::string> files = ListFolderMedia(file);
+// The files of the folder where that file is, with each photo once if the user wants RAW and JPG together
+std::vector<std::string> App::ListFolder(const std::string& fileOrFolder, pachiri_raw::Twins<char>& twins) const {
+    std::vector<std::string> files = ListMedia(fileOrFolder);
     twins.Find(files, [](const std::string& f) { return IsImageExtension(LowerExt(f)); });
-    if (settings_.joinPairs) twins.Join(files, file);
+    if (settings_.joinPairs) twins.Join(files, fileOrFolder);
     return files;
 }
 
@@ -686,8 +705,8 @@ void App::OpenPath(const std::string& pathIn) {
     if (fs::is_directory(path, ec)) {
         // A folder: open its first file
         pachiri_raw::Twins<char> twins;
-        std::vector<std::string> list = ListFolder(path + "/x", twins);
-        if (list.empty()) { ShowToast("Esta carpeta no tiene fotos ni vídeos"); return; }
+        std::vector<std::string> list = ListFolder(path, twins);
+        if (list.empty()) { ShowToast("En esta carpeta no hay fotos, vídeos ni audios"); return; }
         path = list.front();
     }
     stripContext_ = StripContext::Opened;
@@ -738,7 +757,7 @@ void App::LoadCurrentIndex() {
     const std::shared_ptr<DecodedImage> ready = kept_.first == path ? kept_.second : nullptr;
     kept_ = {};
     if (sameShot && !img_->scaled) kept_ = { imgPath_, img_ };
-    if (IsVideoExtension(LowerExt(path))) { LoadVideoCurrent(path, 0.0); return; }
+    if (IsPlayed(path)) { LoadVideoCurrent(path, 0.0); return; }
     if (VideoActive()) CloseVideo();
     stripContext_ = StripContext::Photo;
     rotationSteps_ = 0;
@@ -755,6 +774,8 @@ void App::LoadCurrentIndex() {
         }
     }
     pendingPath_ = path;
+    pendingSince_ = SDL_GetTicks();
+    if (waiting_) imgPath_ = path; // still waiting, for another one
     ++token_;
     decoder_.Submit({ path, token_, pxW_, pxH_, false });
     SDL_SetWindowTitle(win_, (fs::path(path).filename().string() + " — Pachiri").c_str());
@@ -763,7 +784,8 @@ void App::LoadCurrentIndex() {
 
 void App::ShowDecoded(const std::string& path, std::shared_ptr<DecodedImage> img) {
     pendingPath_.clear();
-    bool samePath = (path == imgPath_);
+    const bool samePath = path == imgPath_ && !waiting_ && !loadFailed_; // another version of the one on screen
+    waiting_ = false;
     float oldW = 0, oldH = 0;
     DisplayedImageSize(oldW, oldH);
     ReleaseImage();
@@ -773,6 +795,7 @@ void App::ShowDecoded(const std::string& path, std::shared_ptr<DecodedImage> img
     nextFrameAt_ = 0;
     loadFailed_ = !img || !img->error.empty() || img->frames.empty();
     loadError_ = loadFailed_ ? (img && !img->error.empty() ? img->error : "Formato no compatible") : "";
+    canRetry_ = loadFailed_ && img && img->unreadable;
     if (!loadFailed_) {
         UploadImage();
         if (img_->animated && img_->frames.size() > 1) nextFrameAt_ = SDL_GetTicks() + std::max(20, img_->frames[0].delayMs);
@@ -828,7 +851,7 @@ void App::PrefetchNeighbors() {
     for (int k : { navDir_, -navDir_ }) {
         int i = (((int)index_ + k) % n + n) % n;
         const std::string& p = files_[i];
-        if (IsVideoExtension(LowerExt(p))) continue;
+        if (IsPlayed(p)) continue;
         bool have = false;
         for (auto& c : cache_) if (c.first == p) have = true;
         if (!have) decoder_.Submit({ p, 0, pxW_, pxH_, true });
@@ -854,6 +877,10 @@ void App::HandleDecodes() {
         if (d.job.prefetch) {
             cache_.push_front({ d.job.path, d.img });
             while (cache_.size() > 3) cache_.pop_back();
+            if (d.job.path == pendingPath_) { // it was being prepared when it was asked for
+                decoder_.NotNeeded();
+                ShowDecoded(d.job.path, d.img);
+            }
             continue;
         }
         if (d.job.token != token_) continue;
@@ -881,7 +908,7 @@ std::unique_ptr<VideoPlayer> App::MakeVideo() {
     h.isMaximized = [this] { return (SDL_GetWindowFlags(win_) & SDL_WINDOW_MAXIMIZED) != 0; };
     h.thumbnailsOn = [this] { return videoStrip_; };
     h.volumeChanged = [this](double v, bool m) { settings_.videoVolume = (int)std::lround(v); settings_.videoMuted = m; };
-    h.bottomInset = [this] { return (videoStrip_ && files_.size() > 1) ? STRIP_HEIGHT : 0.0f; };
+    h.bottomInset = [this] { return StripOn() && files_.size() > 1 ? STRIP_HEIGHT : 0.0f; };
     h.pickSubtitleFile = [this](std::function<void(std::string)> cb) {
         subtitleCb_ = std::move(cb);
         static const SDL_DialogFileFilter filters[] = { { "Subtítulos", "srt;ass;ssa;vtt;sub;sup" }, { "Todos los archivos", "*" } };
@@ -901,8 +928,9 @@ void App::LoadVideoCurrent(const std::string& path, double startAt) {
     ReleaseImage();
     imgPath_.clear();
     pendingPath_.clear();
+    waiting_ = false;
     ++token_;
-    loadFailed_ = false;
+    loadFailed_ = canRetry_ = false;
     if (!video_) video_ = MakeVideo();
     std::string err;
     if (!video_->Open(win_, path, settings_.videoVolume, settings_.videoMuted, startAt, err)) {
@@ -1062,6 +1090,7 @@ void App::ApplyCrop(bool overwrite) {
 }
 
 void App::ToggleThumbnails() {
+    if (AudioActive()) return; // there is nothing to see of them
     if (VideoActive()) {
         // With a video open, B only shows/hides the strip for videos: the photo preference stays as it was
         videoStrip_ = !videoStrip_;
@@ -1152,6 +1181,7 @@ void App::CopyImageToClipboard() {
 
 void App::DeleteCurrent() {
     if (files_.empty() || index_ >= files_.size()) return;
+    if (!pendingPath_.empty()) { ShowToast("Espera a que se abra antes de borrarla"); return; } // what is on screen may be another one
     std::string path = files_[index_];
     bool wasVideo = VideoActive();
     double resumeAt = wasVideo ? video_->Position() : 0.0;
@@ -1200,9 +1230,10 @@ void App::OpenFileDialog() {
     static const std::string known = [] {
         std::string s = "jpg;jpeg;jfif;jpe;png;webp;gif;bmp;dib;tif;tiff;ico;heic;heif;avif;mp4;m4v;mov;mkv;webm;avi;wmv;asf;flv;f4v;mpg;mpeg;m2v;ts;m2ts;mts;3gp;3g2;ogv;vob;divx";
         for (const char* raw : pachiri_raw::kExtensions) s += std::string(";") + (raw + 1);
+        for (const char* audio : pachiri_audio::kExtensions) s += std::string(";") + (audio + 1);
         return s;
     }();
-    static const SDL_DialogFileFilter filters[] = { { "Fotos y vídeos", known.c_str() }, { "Todos los archivos", "*" } };
+    static const SDL_DialogFileFilter filters[] = { { "Fotos, vídeos y audios", known.c_str() }, { "Todos los archivos", "*" } };
     std::string dir = !imgPath_.empty() ? fs::path(imgPath_).parent_path().string()
                     : (VideoActive() ? fs::path(video_->Path()).parent_path().string() : std::string());
     SDL_ShowOpenFileDialog(DialogCallback, (void*)(intptr_t)DialogOpen, win_, filters, 2, dir.empty() ? nullptr : dir.c_str(), false);
@@ -1211,6 +1242,21 @@ void App::OpenFileDialog() {
 void App::RevealCurrent() {
     if (files_.empty() || index_ >= files_.size()) return;
     Platform::RevealInFileManager(files_[index_]);
+}
+
+// The dialog to print is the one of the desktop (print.h)
+void App::PrintCurrent() {
+    if (!HasImage() || imgPath_.empty() || cropMode_ || !pendingPath_.empty()) return;
+    Print::Job job;
+    job.window = win_;
+    job.path = imgPath_;
+    job.rotationSteps = rotationSteps_;
+    job.flipH = flipH_;
+    job.frame = (int)frame_;
+    if (!img_->scaled) job.pixels = img_; // what is on screen; if not, it is read again whole
+    DisplayedImageSize(job.width, job.height);
+    job.wake = [] { Wake(); };
+    ShowToast(Print::Start(job) ? "Abriendo la ventana de imprimir…" : "Ya hay una ventana de imprimir abierta");
 }
 
 void App::ExecuteAction(ToolAction a) {
@@ -1235,7 +1281,13 @@ void App::ExecuteAction(ToolAction a) {
     case ToolAction::InfoToggle: ToggleInfo(); break;
     case ToolAction::Fullscreen: ToggleFullscreen(); break;
     case ToolAction::Delete: DeleteCurrent(); break;
+    case ToolAction::Print: PrintCurrent(); break;
     case ToolAction::OpenFile: OpenFileDialog(); break;
+    case ToolAction::Retry:
+        cache_.remove_if([&](const auto& c) { return c.first == imgPath_; }); // they remember that it failed
+        thumbFailed_.erase(index_);
+        LoadCurrentIndex();
+        break;
     case ToolAction::SetupInstall: StartSetup(); break;
     case ToolAction::SetupDefaults:
         if (Platform::MakeDefault()) { offerDefaults_ = false; ShowToast("Tus fotos y vídeos se abrirán con Pachiri"); }
@@ -1341,7 +1393,7 @@ static std::string UpperExt(const std::string& path) {
 }
 
 std::string App::TopHeaderText() const {
-    if (imgPath_.empty()) return "Pachiri";
+    if (imgPath_.empty()) return pendingPath_.empty() ? "Pachiri" : fs::path(pendingPath_).filename().string();
     std::string t = fs::path(imgPath_).filename().string();
     for (const std::string& f : HiddenBehind(imgPath_)) t += " + " + UpperExt(f);
     if (!HasImage()) {
@@ -1394,7 +1446,7 @@ void App::BuildButtons() {
         return b;
     };
     bool multi = files_.size() > 1;
-    if (!HasImage() && loadFailed_) {
+    if (!HasImage() && (loadFailed_ || waiting_)) {
         float yC = H() - (ViewportBottomMargin() + 18.0f) - barH * 0.5f;
         std::vector<UiButton> its;
         std::vector<float> ws;
@@ -1404,11 +1456,21 @@ void App::BuildButtons() {
             its.push_back(item(ToolAction::None, "|", "")); ws.push_back(9.0f);
         }
         its.push_back(item(ToolAction::OpenFile, "", "Abrir otro archivo (Ctrl+O)")); ws.push_back(btnS);
-        UiButton del = item(ToolAction::Delete, "", "Enviar este archivo a la Papelera (Supr)"); del.danger = true;
-        its.push_back(del); ws.push_back(btnS);
+        if (loadFailed_) {
+            UiButton del = item(ToolAction::Delete, "", "Enviar este archivo a la Papelera (Supr)"); del.danger = true;
+            its.push_back(del); ws.push_back(btnS);
+        }
         layout(its, ws, yC, barH, gap, padX);
+        if (loadFailed_ && canRetry_) { // under the explanation
+            UiButton again = item(ToolAction::Retry, "Reintentar", "");
+            const float y = ViewportRect().CY() + 62.0f;
+            again.rect = RectF(W() * 0.5f - 66.0f, y, W() * 0.5f + 66.0f, y + 36.0f);
+            again.primary = true;
+            buttons_.push_back(again);
+        }
         return;
     }
+    if (!HasImage() && !pendingPath_.empty()) { toolbarRect_ = RectF(); return; } // the first photo is about to appear
     if (!HasImage()) {
         struct Def { ToolAction act; const char* label; float w; bool enabled; };
         std::vector<Def> defs;
@@ -1481,11 +1543,19 @@ void App::BuildButtons() {
     if (twins_.Any()) add(item(ToolAction::JoinToggle, "", settings_.joinPairs ? "Separar los RAW de sus JPG (J)" : "Juntar cada RAW con su JPG (J)", settings_.joinPairs), btnS);
     add(item(ToolAction::CheckerToggle, "", "Fondo transparencia (T)", settings_.showCheckerboard), btnS);
     add(item(ToolAction::InfoToggle, "", "Información (I)", settings_.showInfo), btnS);
+    add(item(ToolAction::Print, "", "Imprimir (Ctrl+P)"), btnS);
     add(item(ToolAction::Fullscreen, "", "Pantalla completa (F)", (SDL_GetWindowFlags(win_) & SDL_WINDOW_FULLSCREEN) != 0), btnS);
     add(item(ToolAction::None, "|", ""), 9.0f);
     UiButton del = item(ToolAction::Delete, "", HiddenBehind(imgPath_).empty() ? "Enviar a la Papelera (Supr)" : "Enviar el RAW y el JPG a la Papelera (Supr)");
     del.danger = true;
     add(del, btnS);
+    // In a narrow window, without the ones that can best be missed (their keys go on working)
+    for (const ToolAction spare : { ToolAction::Print, ToolAction::CheckerToggle, ToolAction::FlipH, ToolAction::InfoToggle, ToolAction::ThumbsToggle, ToolAction::RotateLeft }) {
+        float total = padX * 2.0f - gap;
+        for (float w : ws) total += w + gap;
+        if (total <= W() - 12.0f) break;
+        for (size_t i = its.size(); i-- > 0;) if (its[i].action == spare) { its.erase(its.begin() + i); ws.erase(ws.begin() + i); }
+    }
     layout(its, ws, yC, barH, gap, padX);
 }
 
@@ -1507,6 +1577,7 @@ void App::DrawIcon(ToolAction a, const RectF& rc, Color c) {
     case ToolAction::JoinToggle: Icons::Stack(r_, cx, cy, c); break;
     case ToolAction::CheckerToggle: Icons::Checker(r_, cx, cy, c); break;
     case ToolAction::InfoToggle: Icons::Info(r_, cx, cy, c); break;
+    case ToolAction::Print: Icons::Print(r_, cx, cy, c); break;
     case ToolAction::Fullscreen: Icons::Fullscreen(r_, cx, cy, false, c); break;
     case ToolAction::OpenFile: Icons::OpenFile(r_, cx, cy, c); break;
     case ToolAction::Delete: Icons::Delete(r_, cx, cy, c); break;
@@ -1533,14 +1604,15 @@ void App::Render() {
     r_.BeginFrame(pxW_, pxH_, scale_);
     r_.Clear(Palette::CanvasBg());
     bool strip = StripVisible();
-    if (!HasImage() && loadFailed_) {
-        DrawErrorState();
+    if (!HasImage() && (loadFailed_ || waiting_)) {
+        if (loadFailed_) DrawErrorState();
+        else DrawNotice("Abriendo…", "");
         if (strip) DrawThumbnailStrip();
         DrawSideChevrons();
         DrawTopOverlay(1.0f, 1.0f);
         DrawToolbar();
     } else if (!HasImage()) {
-        DrawEmptyState();
+        if (pendingPath_.empty()) DrawEmptyState();
         DrawTopOverlay(1.0f, 1.0f);
     } else {
         DrawImageCanvas();
@@ -1664,7 +1736,7 @@ void App::DrawEmptyState() {
     r_.Text(Font::Title, done ? "Pachiri " PACHIRI_VERSION " está instalado" : "Pachiri",
             RectF(0, H() * 0.5f - 64.0f, W(), H() * 0.5f - 14.0f), Palette::TextPrimary());
     r_.Text(Font::Ui, done ? "Lo tienes en el menú de aplicaciones. Ya puedes borrar la carpeta que descargaste."
-                           : "Arrastra una foto o un vídeo aquí, o pulsa Ctrl+O para abrir",
+                           : "Arrastra aquí una foto, un vídeo o un audio, o pulsa Ctrl+O para abrir",
             RectF(0, H() * 0.5f - 8.0f, W(), H() * 0.5f + 22.0f), Palette::TextMuted());
     std::vector<std::string> note;
     if (setup_ == Setup::Offer) note = { "Lo añade al menú de aplicaciones y a «Abrir con».", "Es solo para tu usuario y no pide contraseña." };
@@ -1728,26 +1800,18 @@ void App::CheckSetupDone() {
     }
 }
 
-void App::DrawErrorState() {
-    RectF vp = ViewportRect();
-    float cy = vp.CY();
-    r_.Text(Font::UiBold, VideoActive() || IsVideoExtension(LowerExt(imgPath_)) ? "No se puede reproducir este vídeo"
-                                                                                  : "No se puede mostrar esta imagen",
-            RectF(24.0f, cy - 52.0f, W() - 24.0f, cy - 16.0f), Palette::TextPrimary(), HAlign::Center, VAlign::Center, true);
+// What there is instead of the photo: what happens, the name of the file and why
+void App::DrawNotice(const std::string& title, const std::string& why) {
+    const float cy = ViewportRect().CY();
+    r_.Text(Font::UiBold, title, RectF(24.0f, cy - 52.0f, W() - 24.0f, cy - 16.0f), Palette::TextPrimary(), HAlign::Center, VAlign::Center, true);
     r_.Text(Font::Ui, fs::path(imgPath_).filename().string(), RectF(24.0f, cy - 14.0f, W() - 24.0f, cy + 10.0f),
             Palette::TextMuted(), HAlign::Center, VAlign::Center, true);
-    r_.Text(Font::Ui, loadError_, RectF(24.0f, cy + 12.0f, W() - 24.0f, cy + 36.0f), Palette::TextMuted(),
-            HAlign::Center, VAlign::Center, true);
+    r_.Text(Font::Ui, why, RectF(24.0f, cy + 12.0f, W() - 24.0f, cy + 36.0f), Palette::TextMuted(), HAlign::Center, VAlign::Center, true);
 }
 
-// Texture corners on screen: rotation in quarter turns clockwise, then a horizontal flip (same order as Windows)
-static void PlaceCorners(const RectF& dst, int rot, bool flip, PointF out[4]) {
-    PointF s[4] = { { dst.l, dst.t }, { dst.r, dst.t }, { dst.r, dst.b }, { dst.l, dst.b } };
-    for (int i = 0; i < 4; ++i) {
-        int k = (i + rot) % 4;
-        if (flip) { static const int mirror[4] = { 1, 0, 3, 2 }; k = mirror[k]; }
-        out[i] = s[k];
-    }
+void App::DrawErrorState() {
+    DrawNotice(pachiri_audio::IsAudio(imgPath_) ? "No se puede reproducir este audio"
+             : IsVideoExtension(LowerExt(imgPath_)) ? "No se puede reproducir este vídeo" : "No se puede mostrar esta imagen", loadError_);
 }
 
 void App::DrawImageCanvas() {
@@ -2125,6 +2189,15 @@ bool App::Tick(uint64_t now) {
         if (video_->Tick(now)) changed = true;
         return changed;
     }
+    if (!pendingPath_.empty() && !waiting_ && now - pendingSince_ >= (uint64_t)kWaitMs) {
+        // It is taking long: the name of the one that is coming, and not the previous photo
+        ReleaseImage();
+        imgPath_ = pendingPath_;
+        waiting_ = true;
+        loadFailed_ = canRetry_ = keepView_ = false;
+        infoBuilt_ = false;
+        changed = true;
+    }
     float targetHud = (cropMode_ || !HasImage() || (settings_.showHud && mouseInside_)) ? 1.0f : 0.0f;
     float targetWin = (targetHud > 0.5f || IsNearWindowButtons()) ? 1.0f : 0.0f;
     auto approach = [&](float& v, float target) {
@@ -2363,10 +2436,11 @@ void App::OnKey(const SDL_KeyboardEvent& k) {
     case SDLK_F: case SDLK_F11: ToggleFullscreen(); break;
     case SDLK_O: if (ctrl) OpenFileDialog(); break;
     case SDLK_E: if (ctrl) RevealCurrent(); break;
+    case SDLK_P: if (ctrl) PrintCurrent(); break;
     case SDLK_S: if (ctrl) DoSave(!shift, false); break;
     case SDLK_DELETE: DeleteCurrent(); break;
-    case SDLK_RETURN: case SDLK_KP_ENTER: // welcome screen: the bright button
-        if (!HasImage() && !loadFailed_ && !buttons_.empty() && buttons_[0].enabled) ExecuteAction(buttons_[0].action);
+    case SDLK_RETURN: case SDLK_KP_ENTER: // the bright button, in the welcome screen and when a photo does not open
+        for (const UiButton& b : buttons_) if (!HasImage() && b.primary && b.enabled) { ExecuteAction(b.action); break; }
         break;
     case SDLK_ESCAPE: if (isFs) ToggleFullscreen(); else RequestClose(); break;
     default: break;
@@ -2380,6 +2454,7 @@ void App::HandleEvent(const SDL_Event& e) {
         if (video_) video_->ProcessEvents();
         HandleDecodes();
         DrainThumbnails();
+        if (const std::string said = Print::TakeMessage(); !said.empty()) ShowToast(said);
         std::vector<std::pair<int, std::string>> results;
         {
             std::lock_guard<std::mutex> lk(g_dialogMu);
@@ -2470,7 +2545,7 @@ void App::HandleEvent(const SDL_Event& e) {
 
 // ================================================================================================
 static void PrintHelp() {
-    printf("Pachiri " PACHIRI_VERSION " — visor de fotos y vídeos ligero\n\n"
+    printf("Pachiri " PACHIRI_VERSION " — visor ligero de fotos, vídeos y audios\n\n"
            "Uso: pachiri [archivo o carpeta]\n\n"
            "  --instalar             Instala Pachiri para tu usuario y lo añade al menú de aplicaciones\n"
            "  --predeterminado       Lo mismo, y tus fotos y vídeos se abrirán con él\n"
@@ -2514,6 +2589,8 @@ int main(int argc, char** argv) {
     }
 
     Platform::UseBundledPlugins();
+    // The letters of the user's language: without this, X11 refuses a window title with an accent or a dash
+    if (!setlocale(LC_CTYPE, "") || strcmp(nl_langinfo(CODESET), "UTF-8") != 0) setlocale(LC_CTYPE, "C.UTF-8");
     setenv("PULSE_PROP_application.icon_name", "pachiri", 0); // its icon in the volume mixer
     SDL_SetAppMetadata("Pachiri", PACHIRI_VERSION, "pachiri");
     SDL_SetHint(SDL_HINT_APP_ID, "pachiri");

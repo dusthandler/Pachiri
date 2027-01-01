@@ -24,6 +24,7 @@
 #include <string>
 #include <vector>
 
+#include "../shared/audio_files.h"
 #include "../shared/raw_files.h"
 #include "app_id.h"
 #include "settings.h"
@@ -65,7 +66,7 @@ inline constexpr const wchar_t* kVideoTypes[] = {
     L".mpg", L".mpeg", L".m2v", L".ts", L".m2ts", L".mts", L".3gp", L".3g2", L".ogv", L".vob", L".divx"
 };
 
-// What travels next to the exe: what plays the videos, what develops the RAW photos, and licenses.
+// What travels next to the exe: what plays videos and audio, what develops the RAW photos, and licenses.
 struct Companion { const wchar_t* name; bool required; };
 inline constexpr Companion kCompanions[] = {
     { L"libmpv-2.dll", true },
@@ -82,6 +83,10 @@ inline constexpr const wchar_t* kCompanionFolders[] = { L"vulkan", L"raw" };
 
 inline constexpr const wchar_t* kImageProgId = PACHIRI_APP_ID L".Image";
 inline constexpr const wchar_t* kVideoProgId = PACHIRI_APP_ID L".Video";
+inline constexpr const wchar_t* kAudioProgId = PACHIRI_APP_ID L".Audio";
+inline constexpr struct { const wchar_t* id; const wchar_t* name; } kProgIds[] = {
+    { kImageProgId, L"Imagen" }, { kVideoProgId, L"Vídeo" }, { kAudioProgId, L"Audio" }
+};
 
 // Every type that Pachiri opens: f(L".jpg", kImageProgId)
 template <typename F>
@@ -89,6 +94,7 @@ inline void ForEachType(F&& f) {
     for (const wchar_t* ext : kImageTypes) f(ext, kImageProgId);
     for (const char* ext : pachiri_raw::kExtensions) f(std::wstring(ext, ext + std::strlen(ext)).c_str(), kImageProgId);
     for (const wchar_t* ext : kVideoTypes) f(ext, kVideoProgId);
+    for (const char* ext : pachiri_audio::kExtensions) f(std::wstring(ext, ext + std::strlen(ext)).c_str(), kAudioProgId);
 }
 
 inline constexpr const wchar_t* kAppKey = L"Software\\" PACHIRI_APP_ID;
@@ -442,11 +448,11 @@ inline bool Register(std::wstring& error) {
         if (r == ERROR_SUCCESS) r = SetNumber(key, name, value);
     };
 
-    // The two kinds of file: photos and videos
+    // The kinds of file: photos, videos and audio
     const std::wstring classes = L"Software\\Classes\\";
-    for (bool video : { false, true }) {
-        const std::wstring key = classes + (video ? kVideoProgId : kImageProgId);
-        text(key, nullptr, video ? L"Vídeo (" PACHIRI_APP_ID L")" : L"Imagen (" PACHIRI_APP_ID L")");
+    for (const auto& kind : kProgIds) {
+        const std::wstring key = classes + kind.id;
+        text(key, nullptr, std::wstring(kind.name) + L" (" PACHIRI_APP_ID L")");
         text(key + L"\\DefaultIcon", nullptr, icon);
         text(key + L"\\shell\\open\\command", nullptr, open);
     }
@@ -496,13 +502,11 @@ inline void Unregister() {
     const std::wstring classes = L"Software\\Classes\\";
     ForEachType([&](const wchar_t* ext, const wchar_t*) {
         const std::wstring key = classes + ext, list = key + L"\\OpenWithProgids";
-        RegDeleteKeyValueW(HKEY_CURRENT_USER, list.c_str(), kImageProgId);
-        RegDeleteKeyValueW(HKEY_CURRENT_USER, list.c_str(), kVideoProgId);
+        for (const auto& kind : kProgIds) RegDeleteKeyValueW(HKEY_CURRENT_USER, list.c_str(), kind.id);
         DeleteKeyIfEmpty(list);
         DeleteKeyIfEmpty(key);
     });
-    RegDeleteTreeW(HKEY_CURRENT_USER, (classes + kImageProgId).c_str());
-    RegDeleteTreeW(HKEY_CURRENT_USER, (classes + kVideoProgId).c_str());
+    for (const auto& kind : kProgIds) RegDeleteTreeW(HKEY_CURRENT_USER, (classes + kind.id).c_str());
     RegDeleteTreeW(HKEY_CURRENT_USER, kOpenWithKey);
     RegDeleteTreeW(HKEY_CURRENT_USER, kAppKey);
     RegDeleteKeyValueW(HKEY_CURRENT_USER, L"Software\\RegisteredApplications", PACHIRI_APP_ID);

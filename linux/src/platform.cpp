@@ -238,6 +238,12 @@ const char* kMimeTypes =
     "image/x-olympus-orf;image/x-panasonic-rw;image/x-panasonic-rw2;image/x-pentax-pef;image/x-sony-arw;"
     "image/x-sony-sr2;image/x-sony-srf;image/x-dcraw;video/mp4;video/x-m4v;video/quicktime;video/x-matroska;video/webm;video/x-msvideo;"
     "video/x-ms-wmv;video/x-ms-asf;video/x-flv;video/mpeg;video/mp2t;video/3gpp;video/3gpp2;video/ogg;video/x-ogm+ogg;";
+// Only for «Abrir con»: being the default viewer does not take the music away from the program that plays it
+const char* kAudioMimeTypes =
+    "audio/mpeg;audio/mp2;audio/mp4;audio/x-m4a;audio/x-m4b;audio/aac;audio/flac;audio/x-flac;audio/wav;audio/x-wav;"
+    "audio/vnd.wave;audio/ogg;audio/x-vorbis+ogg;audio/x-flac+ogg;audio/x-opus+ogg;audio/opus;audio/x-ms-wma;audio/x-aiff;"
+    "audio/x-aifc;audio/x-matroska;audio/webm;audio/AMR;audio/ac3;audio/vnd.dts;audio/x-ape;audio/x-wavpack;audio/x-musepack;"
+    "audio/x-tta;audio/x-caf;audio/basic;audio/x-dsf;audio/x-dff;";
 }
 
 // ------------------------------------------------------------------------------------------------ install
@@ -321,14 +327,14 @@ bool WriteMenuEntry(const std::string& exe, std::string& error) {
     f << "[Desktop Entry]\n"
          "Type=Application\n"
          "Name=Pachiri\n"
-         "GenericName=Visor de fotos y vídeos\n"
-         "Comment=Visor de fotos y vídeos ligero y rápido\n"
+         "GenericName=Visor de fotos, vídeos y audios\n"
+         "Comment=Visor ligero y rápido de fotos, vídeos y audios\n"
          "Exec=" << ExecQuote(exe) << " %F\n"
          "Icon=pachiri\n"
          "Terminal=false\n"
-         "Categories=Graphics;Viewer;AudioVideo;Video;Player;\n"
-         "Keywords=foto;imagen;vídeo;visor;photo;image;video;viewer;\n"
-         "MimeType=" << kMimeTypes << "\n";
+         "Categories=Graphics;Viewer;AudioVideo;Audio;Video;Player;\n"
+         "Keywords=foto;imagen;vídeo;audio;visor;photo;image;video;viewer;\n"
+         "MimeType=" << kMimeTypes << kAudioMimeTypes << "\n";
     f.close();
     if (!f) { error = "No se pudo crear la entrada del menú en " + apps; return false; }
     // Icons: installed by a package (share/pachiri + share/icons) or next to the program

@@ -4,6 +4,9 @@
 // controls. libmpv-2.dll is loaded the first time a video is opened and the player is destroyed as soon
 // as you go back to a photo, so the photo viewer keeps exactly the same speed and memory use.
 //
+// Audio files are played here too, with the same controls: mpv only gives the sound, and where the video would be there
+// is a card with the cover, the title and the artist.
+//
 // Window layout while a video is open (all children of Pachiri's main window, bottom to top):
 //   host    - receives the video (mpv creates its own child window inside it, on mpv's thread)
 //   input   - invisible layered window (alpha 1/255) that catches mouse input over the video, so mpv's
@@ -17,6 +20,7 @@
 #include <shlwapi.h>
 #include <commdlg.h>
 #include <d2d1.h>
+#include <d2d1_1.h>
 #include <dwrite.h>
 #include <wrl/client.h>
 
@@ -32,6 +36,8 @@
 #include <thread>
 
 #include <mpv/client.h>
+#include "../shared/audio_files.h"
+#include "cloud_file.h"
 #include "ui_draw.h"
 
 constexpr UINT WM_APP_MPV_WAKEUP = WM_APP + 120;
@@ -76,6 +82,7 @@ struct MpvApi {
     decltype(&mpv_terminate_destroy) terminate_destroy = nullptr;
     decltype(&mpv_set_option_string) set_option_string = nullptr;
     decltype(&mpv_command) command = nullptr;
+    decltype(&mpv_command_async) command_async = nullptr;
     decltype(&mpv_set_property) set_property = nullptr;
     decltype(&mpv_set_property_string) set_property_string = nullptr;
     decltype(&mpv_observe_property) observe_property = nullptr;
@@ -91,7 +98,7 @@ struct MpvApi {
         PathRemoveFileSpecW(exe);
         std::wstring path = std::wstring(exe) + L"\\libmpv-2.dll";
         if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
-            error = L"Falta el motor de vídeo (libmpv-2.dll) junto a Pachiri.exe";
+            error = L"Falta el motor de vídeo y audio (libmpv-2.dll) junto a Pachiri.exe";
             return false;
         }
         // libmpv needs vulkan-1.dll (the Vulkan loader, installed with the graphics driver) just to load,
@@ -108,7 +115,7 @@ struct MpvApi {
         if (!dll) {
             DWORD code = GetLastError();
             if (!vulkan) {
-                error = L"No se pueden reproducir vídeos: falta Vulkan (vulkan-1.dll). "
+                error = L"No se pueden reproducir vídeos ni audios: falta Vulkan (vulkan-1.dll). "
                         L"Instala o actualiza el controlador de la tarjeta gráfica, o reinstala Pachiri.";
             } else if (code == ERROR_BAD_EXE_FORMAT) {
                 error = L"El motor de vídeo (libmpv-2.dll) no es para este Windows de 64 bits. Reinstala Pachiri.";
@@ -127,6 +134,7 @@ struct MpvApi {
         get(terminate_destroy, "mpv_terminate_destroy");
         get(set_option_string, "mpv_set_option_string");
         get(command, "mpv_command");
+        get(command_async, "mpv_command_async");
         get(set_property, "mpv_set_property");
         get(set_property_string, "mpv_set_property_string");
         get(observe_property, "mpv_observe_property");
@@ -279,12 +287,16 @@ public:
     VideoMode& operator=(const VideoMode&) = delete;
 
     bool IsActive() const { return mpv_ != nullptr; }
+    bool IsAudio() const { return audio_; }
     const std::wstring& Path() const { return path_; }
 
-    // Opens (or switches to) a video. The first call loads libmpv-2.dll.
+    // Opens (or switches to) a video or an audio file. The first call loads libmpv-2.dll.
     bool Open(HWND parent, const std::wstring& path, float dpi, double volume, bool muted, std::wstring& error,
               double startAt = 0.0) {
         if (!Api().Load(error)) return false;
+        const bool audio = pachiri_audio::IsAudio(path);
+        if (mpv_ && audio != audio_) Close(); // one is made to show video and the other is not
+        audio_ = audio;
         parent_ = parent;
         dpi_ = dpi;
         if (!mpv_) {
@@ -294,12 +306,13 @@ public:
         }
         ResetFileState();
         path_ = path;
+        away_ = pachiri_cloud::IsAway(path) ? pachiri_cloud::Place(path) : std::wstring();
         pendingSeek_ = startAt > 0.5 ? startAt : 0.0;
         ResetZoom(); // zoom and pan are mpv options: they would carry over to the next file
         std::string u = ToUtf8(path);
         const char* cmd[] = { "loadfile", u.c_str(), "replace", nullptr };
         if (Api().command(mpv_, cmd) < 0) {
-            error = L"No se pudo abrir el vídeo";
+            error = audio_ ? L"No se pudo abrir el audio" : L"No se pudo abrir el vídeo";
             return false;
         }
         Api().set_property_string(mpv_, "pause", "no");
@@ -321,6 +334,7 @@ public:
         DestroyWindows();
         ResetFileState();
         path_.clear();
+        away_.clear();
         toastText_.clear();
         toastAlpha_ = 0.0f;
         hudAlpha_ = 0.0f;
@@ -342,6 +356,7 @@ public:
         PushZoom();
         UpdateSubtitleMargin(true);
         RedrawAll();
+        RedrawCard();
     }
 
     // True when the click being handled is the one that closed one of our menus: Windows passes that
@@ -376,17 +391,17 @@ public:
             case VK_PRIOR: if (host_.navigate) host_.navigate(-1); return true;
             case VK_NEXT:  if (host_.navigate) host_.navigate(+1); return true;
             case VK_OEM_COMMA:
-                if (shift) SetSpeed(speed_ - 0.25); else { Command({ "frame-back-step" }); Activity(); }
+                if (shift) SetSpeed(speed_ - 0.25); else if (!audio_) { Command({ "frame-back-step" }); Activity(); }
                 return true;
             case VK_OEM_PERIOD:
-                if (shift) SetSpeed(speed_ + 0.25); else { Command({ "frame-step" }); Activity(); }
+                if (shift) SetSpeed(speed_ + 0.25); else if (!audio_) { Command({ "frame-step" }); Activity(); }
                 return true;
             // Zoom, same keys as photos
             case VK_ADD: case VK_OEM_PLUS: ZoomBy(1.25, 0.0, 0.0); return true;
             case VK_SUBTRACT: case VK_OEM_MINUS: ZoomBy(1.0 / 1.25, 0.0, 0.0); return true;
             case '0': case VK_NUMPAD0: ZoomFit(); return true;
             case '1': case VK_NUMPAD1: Zoom100(); return true;
-            case 'S': if (!ctrl) { CycleTrack("sub", L"Subtítulos"); return true; } return false;
+            case 'S': if (!ctrl && !audio_) { CycleTrack("sub", L"Subtítulos"); return true; } return false;
             case 'A': if (!ctrl) { CycleTrack("audio", L"Audio"); return true; } return false;
             default: return false;
         }
@@ -448,16 +463,17 @@ private:
     bool StartMpv(double volume, bool muted, std::wstring& error) {
         auto& api = Api();
         mpv_ = api.create();
-        if (!mpv_) { error = L"No se pudo crear el reproductor de vídeo"; return false; }
+        if (!mpv_) { error = L"No se pudo crear el reproductor"; return false; }
         auto opt = [&](const char* k, const char* v) { api.set_option_string(mpv_, k, v); };
         char wid[32];
         snprintf(wid, sizeof(wid), "%lld", (long long)(intptr_t)hostWnd_);
-        opt("wid", wid);
+        if (!audio_) opt("wid", wid);
         opt("config", "no");                 // never read an mpv.conf from the user's profile
         opt("terminal", "no");
         opt("idle", "yes");
         opt("keep-open", "yes");             // stop on the last frame instead of closing
-        opt("force-window", "yes");
+        if (audio_) opt("vo", "null");       // the cover is asked for and drawn here: see AskForCover
+        else opt("force-window", "yes");
         opt("input-default-bindings", "no"); // Pachiri handles keyboard and mouse
         opt("input-vo-keyboard", "no");
         opt("input-cursor", "no");
@@ -471,7 +487,7 @@ private:
         opt("hwdec", "auto-safe");           // GPU decoding when it is reliable
         opt("background-color", "#141414");
         opt("volume-max", "100");
-        opt("sub-auto", "fuzzy");            // also load "video.es.srt" next to the video
+        opt("sub-auto", audio_ ? "no" : "fuzzy"); // also load "video.es.srt" next to the video
         std::string langs;
         LocaleLanguages(langs);
         opt("alang", langs.c_str());
@@ -484,7 +500,7 @@ private:
         if (api.initialize(mpv_) < 0) {
             api.terminate_destroy(mpv_);
             mpv_ = nullptr;
-            error = L"No se pudo iniciar el reproductor de vídeo";
+            error = L"No se pudo iniciar el reproductor";
             return false;
         }
         api.observe_property(mpv_, 1, "time-pos", MPV_FORMAT_DOUBLE);
@@ -497,6 +513,7 @@ private:
         api.observe_property(mpv_, 8, "dwidth", MPV_FORMAT_INT64);
         api.observe_property(mpv_, 9, "dheight", MPV_FORMAT_INT64);
         api.observe_property(mpv_, 10, "speed", MPV_FORMAT_DOUBLE);
+        if (audio_) api.observe_property(mpv_, 11, "metadata", MPV_FORMAT_NODE);
         subMargin_ = 34;          // mpv's default sub-margin-y
         subsRaised_ = false;
         wakeupPending_ = false;
@@ -555,10 +572,18 @@ private:
                 case 4: eof_ = (p->format == MPV_FORMAT_FLAG) && *static_cast<int*>(p->data); redrawBottom = true; if (eof_) Activity(); break;
                 case 5: if (p->format == MPV_FORMAT_DOUBLE) volume_ = *static_cast<double*>(p->data); redrawBottom = true; break;
                 case 6: muted_ = (p->format == MPV_FORMAT_FLAG) && *static_cast<int*>(p->data); redrawBottom = true; break;
-                case 7: ParseTracks(p); redrawBottom = true; break;
+                case 7: ParseTracks(p); AskForCover(); redrawBottom = true; break;
                 case 8: width_ = (p->format == MPV_FORMAT_INT64) ? *static_cast<int64_t*>(p->data) : 0; redrawTop = true; ClampPan(); PushZoom(); break;
                 case 9: height_ = (p->format == MPV_FORMAT_INT64) ? *static_cast<int64_t*>(p->data) : 0; redrawTop = true; ClampPan(); PushZoom(); break;
                 case 10: if (p->format == MPV_FORMAT_DOUBLE) speed_ = *static_cast<double*>(p->data); redrawBottom = true; break;
+                case 11: {
+                    const auto tags = pachiri_audio::ReadTags(p->format == MPV_FORMAT_NODE ? static_cast<mpv_node*>(p->data) : nullptr);
+                    title_ = FromUtf8(tags.title.c_str());
+                    artist_ = FromUtf8(tags.artist.c_str());
+                    album_ = FromUtf8(tags.album.c_str());
+                    RedrawCard();
+                    break;
+                }
                 }
                 break;
             }
@@ -576,12 +601,27 @@ private:
             case MPV_EVENT_VIDEO_RECONFIG:
                 KeepFocusOnPachiri();
                 break;
+            case MPV_EVENT_PLAYBACK_RESTART:
+                started_ = true;
+                AskForCover();
+                break;
+            case MPV_EVENT_COMMAND_REPLY:
+                if (coverAsked_ != 0 && e->reply_userdata == coverAsked_ && e->error >= 0 && e->data) {
+                    cover_ = pachiri_audio::ReadCover(&static_cast<mpv_event_command*>(e->data)->result, 1000);
+                    coverBmp_.Reset();
+                    RedrawCard();
+                }
+                break;
             case MPV_EVENT_END_FILE: {
                 auto* ef = static_cast<mpv_event_end_file*>(e->data);
                 if (ef && ef->reason == MPV_END_FILE_REASON_ERROR) {
-                    errorText_ = L"No se pudo reproducir este vídeo";
-                    const char* why = api.error_string(ef->error);
-                    if (why && *why) errorText_ += L" (" + FromUtf8(why) + L")";
+                    errorText_ = audio_ ? L"No se pudo reproducir este audio" : L"No se pudo reproducir este vídeo";
+                    if (!away_.empty() && pachiri_cloud::IsAway(path_)) { // it did not get here
+                        errorText_ = L"No se ha podido traer de " + away_ + L". " + pachiri_cloud::Advice(away_);
+                    } else {
+                        const char* why = api.error_string(ef->error);
+                        if (why && *why) errorText_ += L" (" + FromUtf8(why) + L")";
+                    }
                     loaded_ = false;
                     Activity();
                     redrawTop = redrawBottom = true;
@@ -593,6 +633,16 @@ private:
         }
         if (redrawTop) DrawTop();
         if (redrawBottom) DrawBottom();
+    }
+
+    // The cover of an audio file is, for mpv, a video of a single picture. It can be asked for once the file is playing
+    // and it is known that there is one: the two things come in either order.
+    void AskForCover() {
+        if (!audio_ || !started_ || coverAsked_ != 0) return;
+        if (std::none_of(tracks_.begin(), tracks_.end(), [](const TrackInfo& t) { return t.type == "video" && t.selected; })) return;
+        coverAsked_ = ++coverCount_; // the answer may come when another file is already open
+        const char* cmd[] = { "screenshot-raw", "video", nullptr };
+        Api().command_async(mpv_, coverAsked_, cmd);
     }
 
     void ParseTracks(mpv_event_property* p) {
@@ -694,7 +744,7 @@ private:
 
     // ---- Zoom and pan (mpv's video-zoom / video-pan-x / video-pan-y) ----
     // zoom_ is relative to "fit in the window" (1 = fit); pan is a fraction of the zoomed video size.
-    bool CanZoom() const { return loaded_ && width_ > 0 && height_ > 0 && hostWnd_; }
+    bool CanZoom() const { return loaded_ && !audio_ && width_ > 0 && height_ > 0 && hostWnd_; }
     bool IsZoomed() const { return CanZoom() && std::fabs(zoom_ - 1.0) > 0.001; }
 
     double FitScale() const { // screen px per video px when the video fits the area
@@ -856,6 +906,14 @@ private:
         tracks_.clear();
         errorText_.clear();
         draggingSeek_ = draggingVolume_ = false;
+        title_.clear();
+        artist_.clear();
+        album_.clear();
+        cover_ = {};
+        coverBmp_.Reset();
+        coverAsked_ = 0;
+        started_ = false;
+        RedrawCard();
     }
 
     void KeepFocusOnPachiri() {
@@ -870,6 +928,21 @@ private:
     // Windows
     // ---------------------------------------------------------------------------------------
     static LRESULT CALLBACK HostProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+        if (m == WM_NCCREATE) {
+            auto* cs = reinterpret_cast<CREATESTRUCTW*>(l);
+            SetWindowLongPtrW(h, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+        }
+        auto* self = reinterpret_cast<VideoMode*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+        if (self && self->audio_) {
+            if (m == WM_ERASEBKGND) return 1; // the card covers it all
+            if (m == WM_PAINT) {
+                PAINTSTRUCT ps;
+                HDC dc = BeginPaint(h, &ps);
+                self->DrawCard(dc);
+                EndPaint(h, &ps);
+                return 0;
+            }
+        }
         if (m == WM_ERASEBKGND) {
             RECT rc; GetClientRect(h, &rc);
             HBRUSH br = CreateSolidBrush(RGB(20, 20, 20));
@@ -914,7 +987,7 @@ private:
         RECT rc{};
         GetClientRect(parent_, &rc);
         hostWnd_ = CreateWindowExW(WS_EX_NOPARENTNOTIFY, L"PachiriVideoHost", L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
-                                   0, 0, rc.right, rc.bottom, parent_, nullptr, inst, nullptr);
+                                   0, 0, rc.right, rc.bottom, parent_, nullptr, inst, this);
         inputWnd_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOPARENTNOTIFY, L"PachiriVideoOverlay", L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
                                     0, 0, rc.right, rc.bottom, parent_, nullptr, inst, this);
         bottomWnd_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOPARENTNOTIFY, L"PachiriVideoOverlay", L"", WS_CHILD | WS_CLIPSIBLINGS,
@@ -939,6 +1012,9 @@ private:
         animTimer_ = false;
         top_.Release();
         bottom_.Release();
+        coverBmp_.Reset();
+        cardBrush_.Reset();
+        cardRt_.Reset();
         HWND wnds[4] = { topWnd_, bottomWnd_, inputWnd_, hostWnd_ };
         topWnd_ = bottomWnd_ = inputWnd_ = hostWnd_ = nullptr;
         for (HWND w : wnds) if (w) DestroyWindow(w);
@@ -970,12 +1046,14 @@ private:
         fmt(DWRITE_FONT_WEIGHT_NORMAL, 12.5f, DWRITE_TEXT_ALIGNMENT_CENTER, tfUi_);
         fmt(DWRITE_FONT_WEIGHT_SEMI_BOLD, 12.5f, DWRITE_TEXT_ALIGNMENT_CENTER, tfUiBold_);
         fmt(DWRITE_FONT_WEIGHT_NORMAL, 12.5f, DWRITE_TEXT_ALIGNMENT_LEADING, tfTime_);
-        if (!tfTitle_ || !tfUi_ || !tfTime_ || !tfUiBold_) return false;
-        if (tfTitle_) {
+        fmt(DWRITE_FONT_WEIGHT_SEMI_BOLD, 21.0f, DWRITE_TEXT_ALIGNMENT_CENTER, tfSong_);
+        fmt(DWRITE_FONT_WEIGHT_NORMAL, 14.0f, DWRITE_TEXT_ALIGNMENT_CENTER, tfArtist_);
+        if (!tfTitle_ || !tfUi_ || !tfTime_ || !tfUiBold_ || !tfSong_ || !tfArtist_) return false;
+        for (IDWriteTextFormat* f : { tfTitle_.Get(), tfSong_.Get(), tfArtist_.Get() }) {
             ComPtr<IDWriteInlineObject> ell;
-            if (SUCCEEDED(dwrite_->CreateEllipsisTrimmingSign(tfTitle_.Get(), &ell))) {
+            if (SUCCEEDED(dwrite_->CreateEllipsisTrimmingSign(f, &ell))) {
                 DWRITE_TRIMMING tr{ DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0 };
-                tfTitle_->SetTrimming(&tr, ell.Get());
+                f->SetTrimming(&tr, ell.Get());
             }
         }
         // Play triangle and speaker shapes
@@ -1025,8 +1103,8 @@ private:
         addRight(ItemFullscreen, 34.0f, L"Pantalla completa (F)");
         addRight(ItemSpeed, 48.0f, L"Velocidad");
         if (CountTracks("audio") > 1) addRight(ItemAudio, 34.0f, L"Pista de audio (A)");
-        addRight(ItemSubs, 34.0f, L"Subtítulos (S)");
-        if (multi) addRight(ItemThumbs, 34.0f, L"Miniaturas (B)");
+        if (!audio_) addRight(ItemSubs, 34.0f, L"Subtítulos (S)");
+        if (multi && !audio_) addRight(ItemThumbs, 34.0f, L"Miniaturas (B)");
         return items;
     }
 
@@ -1050,8 +1128,83 @@ private:
 
     void RedrawAll() { DrawTop(); DrawBottom(); }
 
+    // ---- Audio: the card with the cover, where the video would be
+    void RedrawCard() { if (audio_ && hostWnd_) InvalidateRect(hostWnd_, nullptr, FALSE); }
+
+    void DrawCard(HDC dc) {
+        RECT rc{};
+        GetClientRect(hostWnd_, &rc);
+        if (rc.right <= 0 || rc.bottom <= 0 || !factory_) return;
+        if (!cardRt_) {
+            const D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+                D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE));
+            if (FAILED(factory_->CreateDCRenderTarget(&props, &cardRt_)) ||
+                FAILED(cardRt_->CreateSolidColorBrush(Palette::TextPrimary(), &cardBrush_))) { cardRt_.Reset(); return; }
+        }
+        cardRt_->SetDpi(dpi_, dpi_);
+        if (FAILED(cardRt_->BindDC(dc, &rc))) return;
+        if (!coverBmp_ && !cover_.empty()) {
+            const D2D1_BITMAP_PROPERTIES bp = D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE));
+            cardRt_->CreateBitmap(D2D1::SizeU((UINT32)cover_.w, (UINT32)cover_.h), cover_.px.data(), (UINT32)cover_.w * 4, bp, &coverBmp_);
+        }
+        ID2D1RenderTarget* t = cardRt_.Get();
+        ID2D1SolidColorBrush* b = cardBrush_.Get();
+        t->BeginDraw();
+        t->SetTransform(D2D1::Matrix3x2F::Identity());
+        t->Clear(Palette::CanvasBg());
+
+        const std::wstring title = title_.empty() ? std::filesystem::path(path_).stem().wstring() : title_;
+        const float W = Dip(rc.right), H = Dip(rc.bottom);
+        const float textH = 30.0f + (artist_.empty() ? 0.0f : 24.0f) + (album_.empty() ? 0.0f : 22.0f);
+        const float top = kTopBarH + 16.0f, bottom = H - kControlsH - 12.0f; // between the title bar and the controls
+        float side = std::floor((std::min)({ 400.0f, W - 64.0f, bottom - top - textH - 24.0f }));
+        if (side < 72.0f) side = 0.0f; // a very small window: only the text
+        float cw = side, ch = side;
+        if (side > 0.0f && coverBmp_) { // whole, although it is not square
+            const float k = side / (float)(std::max)(cover_.w, cover_.h);
+            cw = (std::max)(1.0f, std::round(cover_.w * k));
+            ch = (std::max)(1.0f, std::round(cover_.h * k));
+        }
+        float y = std::floor((std::max)(top, (top + bottom - ch - (side > 0.0f ? 24.0f : 0.0f) - textH) * 0.5f));
+        if (side > 0.0f) {
+            const D2D1_RECT_F r = D2D1::RectF(std::floor((W - cw) * 0.5f), y, std::floor((W - cw) * 0.5f) + cw, y + ch);
+            if (coverBmp_) {
+                ComPtr<ID2D1RoundedRectangleGeometry> corners;
+                ComPtr<ID2D1Layer> layer;
+                const bool rounded = SUCCEEDED(factory_->CreateRoundedRectangleGeometry(D2D1::RoundedRect(r, 12.0f, 12.0f), &corners)) &&
+                                     SUCCEEDED(t->CreateLayer(nullptr, &layer));
+                if (rounded) t->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), corners.Get()), layer.Get());
+                ComPtr<ID2D1DeviceContext> fine;
+                if (SUCCEEDED(cardRt_.As(&fine))) fine->DrawBitmap(coverBmp_.Get(), &r, 1.0f, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, nullptr, nullptr);
+                else t->DrawBitmap(coverBmp_.Get(), r, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                if (rounded) t->PopLayer();
+            } else {
+                b->SetColor(Palette::SurfaceSolid());
+                t->FillRoundedRectangle(D2D1::RoundedRect(r, 12.0f, 12.0f), b);
+                b->SetColor(Palette::Border());
+                UiIcons::Note(t, b, (r.left + r.right) * 0.5f, (r.top + r.bottom) * 0.5f, side * 0.42f);
+            }
+            y += ch + 24.0f;
+        }
+        auto line = [&](const std::wstring& text, IDWriteTextFormat* f, float h, D2D1_COLOR_F c) {
+            if (text.empty()) return;
+            b->SetColor(c);
+            t->DrawTextW(text.c_str(), (UINT32)text.size(), f, D2D1::RectF(28.0f, y, (std::max)(29.0f, W - 28.0f), y + h), b);
+            y += h;
+        };
+        line(title, tfSong_.Get(), 30.0f, Palette::TextPrimary());
+        line(artist_, tfArtist_.Get(), 24.0f, Palette::IconNormal());
+        line(album_, tfArtist_.Get(), 22.0f, Palette::TextMuted());
+        if (t->EndDraw() == D2DERR_RECREATE_TARGET) {
+            coverBmp_.Reset();
+            cardBrush_.Reset();
+            cardRt_.Reset();
+            InvalidateRect(hostWnd_, nullptr, FALSE);
+        }
+    }
+
     void DrawTop() {
-        if (!topWnd_) return;
+        if (!topWnd_ || IsIconic(parent_)) return;
         float a = hudAlpha_;
         float ta = toastAlpha_;
         if (a < 0.01f && ta < 0.01f) { ShowWindow(topWnd_, SW_HIDE); return; }
@@ -1061,9 +1214,9 @@ private:
         ID2D1SolidColorBrush* b = top_.brush.Get();
         float W = Dip(rc.right);
         if (a >= 0.01f) {
-            if (top_.scrim) { top_.scrim->SetOpacity(a); t->FillRectangle(D2D1::RectF(0, 0, W, 58.0f), top_.scrim.Get()); }
+            if (top_.scrim && !audio_) { top_.scrim->SetOpacity(a); t->FillRectangle(D2D1::RectF(0, 0, W, 58.0f), top_.scrim.Get()); }
             std::wstring header = std::filesystem::path(path_).filename().wstring();
-            if (width_ > 0 && height_ > 0) header += L"   ·   " + std::to_wstring(width_) + L" × " + std::to_wstring(height_);
+            if (width_ > 0 && height_ > 0 && !audio_) header += L"   ·   " + std::to_wstring(width_) + L" × " + std::to_wstring(height_);
             if (IsZoomed()) header += L"   ·   " + std::to_wstring(ZoomPercent(zoom_)) + L" %";
             std::wstring idx = host_.indexText ? host_.indexText() : L"";
             if (!idx.empty()) header += L"   ·   " + idx;
@@ -1092,6 +1245,7 @@ private:
         // Messages (volume, speed, errors) show even while the rest of the bar is hidden
         std::wstring msg = !errorText_.empty() ? errorText_ : toastText_;
         float ma = !errorText_.empty() ? 1.0f : ta;
+        if (msg.empty() && !loaded_ && !away_.empty()) { msg = L"Descargando de " + away_ + L"…"; ma = a; }
         if (!msg.empty() && ma > 0.01f) {
             float tw = (std::min)(W - 40.0f, (std::max)(150.0f, msg.size() * 7.2f + 32.0f));
             D2D1_RECT_F r = D2D1::RectF((W - tw) * 0.5f, 46.0f, (W + tw) * 0.5f, 78.0f);
@@ -1110,7 +1264,7 @@ private:
     }
 
     void DrawBottom() {
-        if (!bottomWnd_) return;
+        if (!bottomWnd_ || IsIconic(parent_)) return;
         float a = hudAlpha_;
         if (a < 0.01f) { ShowWindow(bottomWnd_, SW_HIDE); return; }
         RECT rc{}; GetClientRect(bottomWnd_, &rc);
@@ -1119,7 +1273,7 @@ private:
         ID2D1SolidColorBrush* b = bottom_.brush.Get();
         float W = Dip(rc.right);
         float H = kBotH;
-        if (bottom_.scrim) { bottom_.scrim->SetOpacity(a); t->FillRectangle(D2D1::RectF(0, 0, W, H), bottom_.scrim.Get()); }
+        if (bottom_.scrim && !audio_) { bottom_.scrim->SetOpacity(a); t->FillRectangle(D2D1::RectF(0, 0, W, H), bottom_.scrim.Get()); }
 
         auto items = BottomItems();
         const HudItem* hovered = nullptr;
@@ -1324,13 +1478,13 @@ private:
 
     bool HudWanted() const {
         ULONGLONG now = GetTickCount64();
-        return !loaded_ || paused_ || eof_ || menuOpen_ || draggingSeek_ || draggingVolume_ || !errorText_.empty() ||
+        return audio_ || !loaded_ || paused_ || eof_ || menuOpen_ || draggingSeek_ || draggingVolume_ || !errorText_.empty() ||
                hoverPart_ == Part::Top || hoverPart_ == Part::Bottom || (now - lastActivity_ < 2200);
     }
 
     // Text subtitles move up while the controls are shown, so the bar never covers them
     void UpdateSubtitleMargin(bool force = false) {
-        if (!mpv_ || !parent_) return;
+        if (!mpv_ || !parent_ || audio_) return;
         bool raise = HudWanted();
         if (!force && raise == subsRaised_) return;
         subsRaised_ = raise;
@@ -1375,8 +1529,8 @@ private:
         bool settled = !zoomAnim_ && std::fabs(hudAlpha_ - target) <= 0.01f && (toastAlpha_ <= 0.0f || now - toastTick_ <= 1300);
         if (zoomAnim_) {
             SetAnimInterval(15);
-        } else if (settled && target == 0.0f && toastAlpha_ <= 0.0f) {
-            KillTimer(inputWnd_, kTimerAnim); // hidden: zero wakeups while watching
+        } else if (settled && (target == 0.0f || audio_) && toastAlpha_ <= 0.0f) {
+            KillTimer(inputWnd_, kTimerAnim); // hidden, or never going to be: zero wakeups while watching or listening
             animTimer_ = false;
         } else if (settled) {
             // Visible and still: only check now and then whether it is time to hide
@@ -1540,7 +1694,7 @@ private:
         AppendMenuW(m, MF_STRING, 1, (paused_ || eof_) ? L"Reproducir\tEspacio" : L"Pausa\tEspacio");
         AppendMenuW(m, MF_STRING, 2, (host_.isFullscreen && host_.isFullscreen()) ? L"Salir de pantalla completa\tF" : L"Pantalla completa\tF");
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(m, MF_STRING, 3, L"Subtítulos…\tS");
+        if (!audio_) AppendMenuW(m, MF_STRING, 3, L"Subtítulos…\tS");
         if (CountTracks("audio") > 1) AppendMenuW(m, MF_STRING, 4, L"Pista de audio…\tA");
         AppendMenuW(m, MF_STRING, 5, L"Velocidad…");
         if (CanZoom()) {
@@ -1766,6 +1920,12 @@ private:
 
     // File / playback state (mirrors of mpv properties)
     std::wstring path_;
+    bool audio_ = false;                      // the player that is open is for audio files
+    std::wstring away_;                       // where the file is, if it is not in this PC ("OneDrive")
+    std::wstring title_, artist_, album_;     // audio
+    pachiri_audio::Cover cover_;
+    uint64_t coverAsked_ = 0, coverCount_ = 0; // the request of the file that is open (0: not yet), and how many so far
+    bool started_ = false;
     bool loaded_ = false;
     double timePos_ = 0.0;
     double duration_ = 0.0;
@@ -1813,9 +1973,12 @@ private:
     // Drawing resources
     ComPtr<ID2D1Factory> factory_;
     ComPtr<IDWriteFactory> dwrite_;
-    ComPtr<IDWriteTextFormat> tfTitle_, tfUi_, tfUiBold_, tfTime_;
+    ComPtr<IDWriteTextFormat> tfTitle_, tfUi_, tfUiBold_, tfTime_, tfSong_, tfArtist_;
     ComPtr<ID2D1PathGeometry> playGeo_, speakerGeo_;
     LayeredSurface top_, bottom_;
+    ComPtr<ID2D1DCRenderTarget> cardRt_;      // audio
+    ComPtr<ID2D1SolidColorBrush> cardBrush_;
+    ComPtr<ID2D1Bitmap> coverBmp_;
 };
 
 } // namespace pachiri_video
