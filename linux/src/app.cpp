@@ -1550,11 +1550,15 @@ void App::BuildButtons() {
     del.danger = true;
     add(del, btnS);
     // In a narrow window, without the ones that can best be missed (their keys go on working)
-    for (const ToolAction spare : { ToolAction::Print, ToolAction::CheckerToggle, ToolAction::FlipH, ToolAction::InfoToggle, ToolAction::ThumbsToggle, ToolAction::RotateLeft }) {
+    for (const ToolAction spare : { ToolAction::Print, ToolAction::CheckerToggle, ToolAction::FlipH, ToolAction::InfoToggle, ToolAction::ThumbsToggle, ToolAction::RotateLeft,
+                                    ToolAction::JoinToggle, ToolAction::CropToggle, ToolAction::Fullscreen, ToolAction::RotateRight, ToolAction::ZoomOut, ToolAction::ZoomIn }) {
         float total = padX * 2.0f - gap;
         for (float w : ws) total += w + gap;
         if (total <= W() - 12.0f) break;
         for (size_t i = its.size(); i-- > 0;) if (its[i].action == spare) { its.erase(its.begin() + i); ws.erase(ws.begin() + i); }
+    }
+    for (size_t i = its.size(); i-- > 0;) { // nor lines with nothing to separate
+        if (its[i].action == ToolAction::None && (i == 0 || i + 1 == its.size() || its[i - 1].action == ToolAction::None)) { its.erase(its.begin() + i); ws.erase(ws.begin() + i); }
     }
     layout(its, ws, yC, barH, gap, padX);
 }

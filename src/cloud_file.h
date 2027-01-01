@@ -72,6 +72,19 @@ inline std::wstring WhyNot(DWORD error, const std::wstring& place) {
     }
 }
 
+// How much of the file is already in this PC, in %. While Windows brings it, this grows little by little; reading it
+// does not say anything until a whole piece, which can be all of it, has arrived
+inline int OnDisk(const std::wstring& path) {
+    WIN32_FILE_ATTRIBUTE_DATA d{};
+    DWORD high = 0;
+    SetLastError(NO_ERROR);
+    const DWORD low = GetCompressedFileSizeW(path.c_str(), &high);
+    if (low == INVALID_FILE_SIZE && GetLastError() != NO_ERROR) return 0;
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &d)) return 0;
+    const ULONGLONG size = ((ULONGLONG)d.nFileSizeHigh << 32) | d.nFileSizeLow, here = ((ULONGLONG)high << 32) | low;
+    return size ? (int)((std::min)(size, here) * 100 / size) : 0;
+}
+
 // Reads the whole file, which is what makes Windows bring it. Returns 0, or the error
 inline DWORD Bring(const std::wstring& path, const std::atomic<bool>& cancel, std::atomic<int>& percent) {
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,

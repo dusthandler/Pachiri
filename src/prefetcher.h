@@ -301,7 +301,7 @@ public:
     }
 
     bool Waiting() const { return job_ != nullptr; }
-    int Percent() const { return job_ ? job_->percent.load() : 0; }
+    int Percent() const { return job_ ? (std::max)(job_->percent.load(), pachiri_cloud::OnDisk(job_->path)) : 0; }
 
     // True when the photo asked for is ready, or has failed (`ok`)
     bool Take(LoadedImage& out, bool& ok) {

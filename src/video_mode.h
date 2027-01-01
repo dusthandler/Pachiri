@@ -1216,7 +1216,7 @@ private:
         if (a >= 0.01f) {
             if (top_.scrim && !audio_) { top_.scrim->SetOpacity(a); t->FillRectangle(D2D1::RectF(0, 0, W, 58.0f), top_.scrim.Get()); }
             std::wstring header = std::filesystem::path(path_).filename().wstring();
-            if (width_ > 0 && height_ > 0 && !audio_) header += L"   ·   " + std::to_wstring(width_) + L" × " + std::to_wstring(height_);
+            if (loaded_ && width_ > 0 && height_ > 0 && !audio_) header += L"   ·   " + std::to_wstring(width_) + L" × " + std::to_wstring(height_);
             if (IsZoomed()) header += L"   ·   " + std::to_wstring(ZoomPercent(zoom_)) + L" %";
             std::wstring idx = host_.indexText ? host_.indexText() : L"";
             if (!idx.empty()) header += L"   ·   " + idx;

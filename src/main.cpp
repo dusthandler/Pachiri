@@ -2232,9 +2232,13 @@ private:
             return w;
         };
         // In a narrow window, without the ones that can best be missed (their keys go on working)
-        for (const ToolAction spare : { ToolAction::Print, ToolAction::CheckerToggle, ToolAction::FlipH, ToolAction::InfoToggle, ToolAction::ThumbsToggle, ToolAction::RotateLeft }) {
+        for (const ToolAction spare : { ToolAction::Print, ToolAction::CheckerToggle, ToolAction::FlipH, ToolAction::InfoToggle, ToolAction::ThumbsToggle, ToolAction::RotateLeft,
+                                        ToolAction::JoinToggle, ToolAction::CropToggle, ToolAction::Fullscreen, ToolAction::RotateRight, ToolAction::ZoomOut, ToolAction::ZoomIn }) {
             if (width() <= sz.width - 12.0f) break;
             items.erase(std::remove_if(items.begin(), items.end(), [&](const Item& it) { return it.act == spare; }), items.end());
+        }
+        for (size_t i = items.size(); i-- > 0;) { // nor lines with nothing to separate
+            if (items[i].act == ToolAction::None && (i == 0 || i + 1 == items.size() || items[i - 1].act == ToolAction::None)) items.erase(items.begin() + (ptrdiff_t)i);
         }
         const float totalW = width();
         float x = (sz.width - totalW) * 0.5f;

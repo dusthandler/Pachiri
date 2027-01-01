@@ -679,7 +679,7 @@ void VideoPlayer::DrawTop(Renderer& r) {
     if (a >= 0.01f) {
         if (!audio_) r.FillRectGradientV(RectF(0, 0, W, 58.0f), Color(0, 0, 0, 0.72f * a), Color(0, 0, 0, 0));
         std::string header = std::filesystem::path(path_).filename().string();
-        if (width_ > 0 && height_ > 0 && !audio_) header += "   ·   " + std::to_string(width_) + " × " + std::to_string(height_);
+        if (loaded_ && width_ > 0 && height_ > 0 && !audio_) header += "   ·   " + std::to_string(width_) + " × " + std::to_string(height_);
         if (IsZoomed()) header += "   ·   " + std::to_string((int)std::lround(zoom_ * FitScale() * 100.0)) + " %";
         std::string idx = host_.indexText ? host_.indexText() : "";
         if (!idx.empty()) header += "   ·   " + idx;
