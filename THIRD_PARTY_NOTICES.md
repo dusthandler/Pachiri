@@ -8,8 +8,7 @@ descarga: [Windows](#windows) y [Linux](#linux).
 Junto a `Pachiri.exe` se distribuyen:
 
 - **`libmpv-2.dll`**, el motor que reproduce los vídeos y los audios. Pachiri lo carga solo cuando abres uno.
-- **`heif\libheif.dll`**, que abre las fotos HEIC y AVIF cuando a Windows le falta alguna de las extensiones que pide para
-  ellas.
+- **`heif\libheif.dll`**, para las fotos HEIC y AVIF.
 - **`raw\libraw.dll`**, que lee y revela las fotos RAW, y **`raw\vcomp140.dll`**, que reparte ese trabajo entre los
   núcleos del procesador. Pachiri las carga solo cuando hay un RAW que abrir.
 

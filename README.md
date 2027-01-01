@@ -18,8 +18,7 @@ fotos van igual de rápidas que si el vídeo no existiera.
 ## Qué hace
 
 **Fotos**
-- JPEG, PNG, WebP, GIF animado, BMP, TIFF (varias páginas), ICO, AVIF y HEIC/HEIF, que son las fotos de los iPhone. En
-  Windows no hace falta comprar ni instalar ninguna extensión para abrirlas.
+- JPEG, PNG, WebP, GIF animado, BMP, TIFF (varias páginas), ICO, HEIC/HEIF y AVIF.
 - **RAW** de Canon, Nikon, Sony, Fujifilm, Panasonic, Olympus, Pentax, Leica, Samsung, DJI, móviles (DNG)… Se abren
   tan rápido como un JPG, porque primero enseña el que la cámara guarda dentro, y se revelan cuando te acercas y a ese
   JPG le faltan píxeles. El archivo RAW nunca se toca: lo que giras o recortas se guarda aparte, en un JPG.
