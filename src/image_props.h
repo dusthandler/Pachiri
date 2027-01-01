@@ -5,6 +5,7 @@
 #include <shobjidl.h>
 #include <propsys.h>
 #include <propkey.h>
+#include <propvarutil.h>
 #include <wrl/client.h>
 
 #include <string>
@@ -114,6 +115,19 @@ inline ComPtr<IPropertyStore> ReadExif(const std::vector<uint8_t>& exif) {
         FAILED(reader->Initialize(stream.Get(), STGM_READ))) return nullptr;
     reader.As(&store);
     return store;
+}
+
+// "41,591234° N". It is saved as degrees, minutes and seconds
+inline std::wstring Coordinate(IPropertyStore* store, const PROPERTYKEY& parts, const PROPERTYKEY& side) {
+    PROPVARIANT pv;
+    PropVariantInit(&pv);
+    double v[3]{};
+    ULONG n = 0;
+    std::wstring out;
+    if (store && SUCCEEDED(store->GetValue(parts, &pv)) && SUCCEEDED(PropVariantToDoubleVector(pv, v, 3, &n)) && n > 0)
+        out = FormatNumber(v[0] + v[1] / 60 + v[2] / 3600, 6) + L"° " + FormatPropValue(store, side);
+    PropVariantClear(&pv);
+    return out;
 }
 
 // What the camera wrote in a RAW. Windows does not know how to read every brand; LibRaw does
@@ -251,6 +265,11 @@ inline std::vector<PropSection> LoadImageDetails(const LoadedImage& img, UINT di
             PropSection sec{ L"GPS", {} };
             addIfPresent(sec, L"Latitud",  PKEY_GPS_LatitudeDecimal);
             addIfPresent(sec, L"Longitud", PKEY_GPS_LongitudeDecimal);
+            if (sec.rows.empty() && img.ownDecoder) { // that sum, Windows only does it for the files that it knows
+                const std::wstring ns = Coordinate(store.Get(), PKEY_GPS_Latitude, PKEY_GPS_LatitudeRef);
+                const std::wstring ew = Coordinate(store.Get(), PKEY_GPS_Longitude, PKEY_GPS_LongitudeRef);
+                if (!ns.empty() && !ew.empty()) { sec.rows.push_back({ L"Latitud", ns }); sec.rows.push_back({ L"Longitud", ew }); }
+            }
             addIfPresent(sec, L"Altitud",  PKEY_GPS_Altitude);
             if (!sec.rows.empty()) sections.push_back(std::move(sec));
         }
