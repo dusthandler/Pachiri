@@ -15,8 +15,8 @@ INSTALAR
   Para quitarlo: Configuración → Aplicaciones → Aplicaciones instaladas → Pachiri → Desinstalar.
 
 REQUISITOS
-  Windows 10 u 11 de 64 bits. Las fotos HEIC (las de los iPhone) y AVIF las abre con las extensiones de la Microsoft
-  Store: si te falta alguna, Pachiri te dice cuál es y te lleva a ella.
+  Windows 10 u 11 de 64 bits. No hay que instalar nada más: los vídeos y las fotos HEIC (las de los iPhone), AVIF y RAW
+  los abre Pachiri por su cuenta.
 
 ATAJOS
   ← →  anterior / siguiente      Rueda  zoom              0  ajustar     1  tamaño real
@@ -28,5 +28,5 @@ ATAJOS
   Vídeo y audio: Espacio pausa, ← → 5 s, ↑ ↓ volumen, M silencio, S subtítulos, A audio, < > velocidad
 
 LICENCIA
-  Pachiri es software libre (GPL-3.0-or-later, ver LICENSE.txt). libmpv-2.dll, vulkan-1.dll y las de la
-  carpeta «raw» tienen sus propias licencias, detalladas en THIRD_PARTY_NOTICES.md.
+  Pachiri es software libre (GPL-3.0-or-later, ver LICENSE.txt). libmpv-2.dll y las de las carpetas «heif» y «raw»
+  tienen sus propias licencias, detalladas en THIRD_PARTY_NOTICES.md y THIRD_PARTY_LICENSES.txt.

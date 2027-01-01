@@ -18,10 +18,8 @@ fotos van igual de rápidas que si el vídeo no existiera.
 ## Qué hace
 
 **Fotos**
-- JPEG, PNG, WebP, GIF animado, BMP, TIFF (varias páginas), ICO, HEIC/HEIF y AVIF. En Linux vienen todos incluidos. En
-  Windows, HEIC y AVIF los abre el propio Windows con sus extensiones de la Microsoft Store: la de HEIF y la de AV1 son
-  gratis, y la de HEVC, que es la que piden las fotos de los iPhone, cuesta alrededor de 1 €. Si te falta alguna, Pachiri
-  te dice cuál es y te lleva a ella.
+- JPEG, PNG, WebP, GIF animado, BMP, TIFF (varias páginas), ICO, AVIF y HEIC/HEIF, que son las fotos de los iPhone. En
+  Windows no hace falta comprar ni instalar ninguna extensión para abrirlas.
 - **RAW** de Canon, Nikon, Sony, Fujifilm, Panasonic, Olympus, Pentax, Leica, Samsung, DJI, móviles (DNG)… Se abren
   tan rápido como un JPG, porque primero enseña el que la cámara guarda dentro, y se revelan cuando te acercas y a ese
   JPG le faltan píxeles. El archivo RAW nunca se toca: lo que giras o recortas se guarda aparte, en un JPG.
@@ -119,15 +117,12 @@ Requisitos: Windows 10/11 x64 y *Build Tools para Visual Studio 2022* con «Desa
 .\build.ps1 -Prueba             # compila aparte «PachiriPrueba», para probar la instalación sin tocar la tuya
 ```
 
-Las dependencias no están en el repositorio: la DLL del motor de vídeo pesa más de 100 MB (el límite de GitHub
-por archivo). La primera vez, `build.ps1` las descarga con `third_party\get_deps.ps1`, que baja siempre las mismas
-versiones y comprueba su huella SHA-256:
+Las dependencias no están en el repositorio. La primera vez, `build.ps1` las descarga con `third_party\get_deps.ps1`, que
+baja siempre las mismas versiones y comprueba su huella SHA-256:
 
-- **libmpv** (motor de vídeo), de [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake).
-  Si tu Windows no sabe abrir archivos `.7z`, instala [7-Zip](https://www.7-zip.org).
-- **vulkan-1.dll**, el cargador oficial de Vulkan (LunarG). libmpv no arranca sin él aunque Pachiri reproduzca con
-  Direct3D 11. Casi todos los PC ya lo tienen por el controlador de la gráfica; Pachiri solo usa su copia (carpeta
-  `vulkan`) en los que no.
+- **El motor**: `libmpv-2.dll` (vídeos y audios) y `heif\libheif.dll` (fotos HEIC y AVIF). Están construidas con
+  `third_party/build-engine-windows.sh` a partir del código oficial de cada proyecto, con solo lo que hace falta para
+  reproducir: sin codificadores, red ni discos. Pachiri las carga solo cuando las necesita.
 - **LibRaw** (fotos RAW), de [LibRaw/LibRaw](https://github.com/LibRaw/LibRaw). Este llega como código y `build.ps1` lo
   compila la primera vez. Pachiri solo carga su DLL (carpeta `raw`) cuando hay un RAW que abrir.
 

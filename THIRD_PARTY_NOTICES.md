@@ -5,51 +5,40 @@ descarga: [Windows](#windows) y [Linux](#linux).
 
 ## Windows
 
-Junto a `Pachiri.exe` se distribuyen, sin modificar:
+Junto a `Pachiri.exe` se distribuyen:
 
-- **`libmpv-2.dll`**, el motor de reproducción de vídeo. Pachiri lo carga solo cuando abres un vídeo.
-- **`vulkan\vulkan-1.dll`**, el cargador de Vulkan, solo para PC que no lo tengan.
+- **`libmpv-2.dll`**, el motor que reproduce los vídeos y los audios. Pachiri lo carga solo cuando abres uno.
+- **`heif\libheif.dll`**, que abre las fotos HEIC y AVIF cuando a Windows le falta alguna de las extensiones que pide para
+  ellas.
 - **`raw\libraw.dll`**, que lee y revela las fotos RAW, y **`raw\vcomp140.dll`**, que reparte ese trabajo entre los
   núcleos del procesador. Pachiri las carga solo cuando hay un RAW que abrir.
 
-### libmpv-2.dll
+### libmpv-2.dll y heif\libheif.dll
+
+Están construidas con `third_party/build-engine-windows.sh` de este repositorio, a partir del código oficial de cada
+proyecto y sin cambios: las versiones son las que dice el propio script. No llevan codificadores de vídeo ni de audio,
+ni nada para leer DVD o Blu-ray, ni usan la red. Los textos completos de todas las licencias están en
+`THIRD_PARTY_LICENSES.txt`, en cada descarga.
 
 | | |
 |---|---|
-| Proyecto | mpv — https://mpv.io · https://github.com/mpv-player/mpv |
-| Versión | mpv v0.42.0-269-gafd386480 (cliente API 2.7) con FFmpeg N-129782-ga08586ab6 |
-| Compilación | shinchiro/mpv-winbuild-cmake, publicación `20261210` — https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261210 |
-| Archivo de origen | `mpv-dev-x86_64-20261210-git-afd386480c.7z` (SHA-256 `9f7cb0c52e4e1297aa5ab2e33fe59273b81646a8d93b9361042d8d4c875d3af5`) |
-| DLL | `libmpv-2.dll` (SHA-256 `0cdea144d82472c0fa7b74e6184d30cbea123d2bcad9f4f8dec9bded4fccb62a`) |
-| Licencia del conjunto | **GPL v3 o posterior** (mpv compilado en modo GPL; FFmpeg con `--enable-gpl --enable-version3`) |
-
-La receta de compilación (`packages/*.cmake` del repositorio anterior) indica la versión y la licencia exactas de
-cada biblioteca incluida. Las principales:
+| Descarga | `Pachiri-motor-1-windows-x64.zip`, en https://github.com/dusthandler/Pachiri/releases/tag/motor-1 |
+| `libmpv-2.dll` | SHA-256 `270ad0afab5e919962de3ffb65864d51c01c1534330f8c4a2d12647a7514a792` |
+| Licencia del conjunto | **GPL v3 o posterior** (mpv en modo GPL; FFmpeg con `--enable-gpl --enable-version3`) |
+| `heif\libheif.dll` | SHA-256 `ee483f57dc47b40a09d618b9d5a30fef9677be9515021f2c4cd8f861eac29eea` |
+| Licencia del conjunto | **LGPL v3 o posterior**. Puedes cambiarla por otra compilación de la misma versión |
 
 | Biblioteca | Para qué | Licencia |
 |---|---|---|
-| mpv | Reproductor | GPL-2.0-or-later (partes LGPL) |
-| FFmpeg | Demuxers y decodificadores | GPL-3.0-or-later (esta compilación) |
-| libplacebo | Renderizado de vídeo en GPU | LGPL-2.1-or-later |
-| libass, FreeType, HarfBuzz, FriBidi, fontconfig | Subtítulos y texto | ISC, FTL, MIT, LGPL-2.1, MIT |
-| dav1d, libaom, libvpx, x264, x265, SVT-AV1 | Códecs de vídeo | BSD-2, BSD-2, BSD-3, GPL-2.0+, GPL-2.0+, BSD-3-Clause-Clear |
-| Opus, Vorbis, Speex, LAME, libsoxr, Rubber Band | Audio | BSD-3, BSD-3, BSD-3, LGPL-2.0+, LGPL-2.1+, GPL-2.0+ |
-| libdvdcss, libdvdread, libdvdnav, libbluray | DVD y Blu-ray | GPL-2.0-or-later, GPL-2.0+, GPL-2.0+, LGPL-2.1+ |
-| shaderc, glslang, SPIRV-Cross | Compilación de shaders | Apache-2.0 y BSD-3 |
-| LuaJIT, MuJS | Scripts de mpv (Pachiri no los usa) | MIT, ISC |
-| zlib, libpng, libjpeg-turbo, libwebp, libjxl, lcms2, zimg | Imágenes y color | Zlib, libpng, IJG/BSD-3, BSD-3, BSD-3, MIT, WTFPL |
-| libcurl, LibreSSL, libssh, libxml2 | Red y formatos (Pachiri solo abre archivos locales) | curl, OpenSSL/ISC, LGPL-2.1, MIT |
-
-### vulkan\vulkan-1.dll
-
-| | |
-|---|---|
-| Proyecto | Vulkan Loader (Khronos Group), compilado y firmado por LunarG — https://github.com/KhronosGroup/Vulkan-Loader |
-| Versión | Vulkan Runtime 1.4.357.0, componentes redistribuibles (`VulkanRT-X64-1.4.357.0-Components.zip`) |
-| DLL | `vulkan-1.dll` (SHA-256 `cd862090370454630b31b174e3d4eb474fda38ea034998d1fe1767b0c99a8696`) |
-| Licencia | Apache-2.0 y MIT (texto completo en `vulkan\VulkanRT-License.txt`) |
-
-Pachiri solo la carga si Windows no tiene ya un cargador de Vulkan instalado por el controlador de la gráfica.
+| mpv 0.42.0 | Reproductor | GPL-2.0-or-later (partes LGPL) |
+| FFmpeg 9.0.3 | Formatos y decodificadores de vídeo y audio | GPL-3.0-or-later (esta compilación) |
+| libplacebo 7.387.0, shaderc 2026.5 (con glslang y SPIRV-Tools), SPIRV-Cross | Dibujar el vídeo con la tarjeta gráfica | LGPL-2.1-or-later, Apache-2.0 (glslang, BSD-3 y otras), Apache-2.0 |
+| libass 0.17.5, FreeType 2.14.3, HarfBuzz 15.2.0, FriBidi 1.0.16, uchardet 0.0.8 | Subtítulos | ISC, FTL, MIT, LGPL-2.1-or-later, MPL-1.1/GPL/LGPL |
+| dav1d 1.6.0 | Vídeo AV1 y fotos AVIF | BSD-2 |
+| libheif 1.23.7, libde265 1.1.3 | Fotos HEIC y AVIF | LGPL-3.0-or-later |
+| Little CMS 2.20 | Color | MIT |
+| zlib 1.4, win-iconv 0.0.10, nv-codec-headers 13.0.19.1 | Compresión, alfabetos, decodificación con NVIDIA | zlib, dominio público, MIT |
+| Bibliotecas de GCC y MinGW-w64 | Base de C y C++ | GPL-3.0+ con la excepción de GCC; ZPL-2.1 y MIT |
 
 ### raw\libraw.dll
 
@@ -96,12 +85,10 @@ gráfica; la incluida (`lib/va`) es solo para los que no.
 - Linux: SDL, FFmpeg, libmpv y LibRaw se compilan con `linux/packaging/build-deps.sh`, que descarga siempre las mismas
   versiones de sus repositorios oficiales. El resto sale de paquetes de Ubuntu 24.04: su código fuente exacto se
   obtiene con `apt-get source <paquete>=<versión>` usando los datos de `lib/PAQUETES.txt`.
-- libmpv y sus bibliotecas: el código de cada componente está en su proyecto original, en las versiones que fija
-  la receta de compilación indicada arriba. Si distribuyes Pachiri y alguien te pide el código fuente exacto de la
-  DLL que acompaña a tu versión, debes poder dárselo (GPL v3, sección 6).
+- Windows: `third_party/build-engine-windows.sh` descarga el código exacto de `libmpv-2.dll` y `heif\libheif.dll`, de los
+  repositorios oficiales de cada proyecto, y las construye.
 
-## Patentes y DVD
+## Patentes
 
-Algunos formatos (H.264, HEVC, AAC…) están cubiertos por patentes en ciertos países. Pachiri no incluye
-codificadores propios ni cobra por los códecs; es la misma situación que VLC o mpv.
-`libdvdcss` (lectura de DVD cifrados) es legal en la mayoría de países, pero su estatus en EE. UU. es discutido.
+Algunos formatos (H.264, HEVC, AAC…) están cubiertos por patentes en ciertos países. Pachiri solo los reproduce, no
+incluye codificadores ni cobra por nada; es la misma situación que VLC o mpv.
