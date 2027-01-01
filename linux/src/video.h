@@ -105,6 +105,7 @@ private:
     void ParseTracks(mpv_node* n);
     bool StartDrawing(std::string& error);
     void AskForCover();
+    void NoSound();
     void DropCover();
     int ProgressPx(double t) const { return duration_ > 0.0 ? (int)std::lround((winW_ - 32.0f) * scale_ * std::clamp(t / duration_, 0.0, 1.0)) : 0; }
     void UpdateSubtitleMargin(bool force = false);
@@ -148,6 +149,7 @@ private:
     int64_t width_ = 0, height_ = 0;
     std::vector<TrackInfo> tracks_;
     std::string errorText_;
+    bool soundOpen_ = false, noSound_ = false;  // audio: there is a sound output open; there is none to open
     double pendingSeek_ = 0;
 
     // HUD

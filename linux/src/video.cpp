@@ -168,6 +168,8 @@ bool VideoPlayer::Open(SDL_Window* win, const std::string& path, double volume, 
         mpvf::mpv_observe_property(mpv_, 9, "dheight", MPV_FORMAT_INT64);
         mpvf::mpv_observe_property(mpv_, 10, "speed", MPV_FORMAT_DOUBLE);
         if (audio_) mpvf::mpv_observe_property(mpv_, 11, "metadata", MPV_FORMAT_NODE);
+        if (audio_) mpvf::mpv_observe_property(mpv_, 12, "current-ao", MPV_FORMAT_STRING);
+        soundOpen_ = false;
         mpvf::mpv_set_wakeup_callback(mpv_, [](void* d) { auto* self = static_cast<VideoPlayer*>(d); if (self->host_.wake) self->host_.wake(); }, this);
         if (!audio_ && !StartDrawing(error)) return false;
     }
@@ -178,6 +180,7 @@ bool VideoPlayer::Open(SDL_Window* win, const std::string& path, double volume, 
     width_ = height_ = 0;
     tracks_.clear();
     errorText_.clear();
+    noSound_ = false;
     pendingSeek_ = startAt;
     DropCover();
     title_.clear();
@@ -280,6 +283,7 @@ void VideoPlayer::ProcessEvents() {
             case 8: width_ = (p->format == MPV_FORMAT_INT64) ? *static_cast<int64_t*>(p->data) : 0; ClampPan(); PushZoom(); break;
             case 9: height_ = (p->format == MPV_FORMAT_INT64) ? *static_cast<int64_t*>(p->data) : 0; ClampPan(); PushZoom(); break;
             case 10: if (p->format == MPV_FORMAT_DOUBLE) speed_ = *static_cast<double*>(p->data); break;
+            case 12: soundOpen_ = p->format == MPV_FORMAT_STRING; break;
             case 11: {
                 pachiri_audio::Tags tags = pachiri_audio::ReadTags(p->format == MPV_FORMAT_NODE ? static_cast<mpv_node*>(p->data) : nullptr);
                 title_ = std::move(tags.title);
@@ -319,7 +323,8 @@ void VideoPlayer::ProcessEvents() {
             if (ef && ef->reason == MPV_END_FILE_REASON_ERROR) {
                 errorText_ = audio_ ? "No se pudo reproducir este audio" : "No se pudo reproducir este vídeo";
                 const char* why = mpvf::mpv_error_string(ef->error);
-                if (why && *why) errorText_ += std::string(" (") + why + ")";
+                if (audio_ && ef->error == MPV_ERROR_AO_INIT_FAILED) NoSound();
+                else if (why && *why) errorText_ += std::string(" (") + why + ")";
                 loaded_ = false;
                 Activity();
                 hudDirty_ = true;
@@ -329,6 +334,16 @@ void VideoPlayer::ProcessEvents() {
         default: break;
         }
     }
+    // A computer without speakers nor headphones: mpv goes to the end of the file without having played anything
+    if (audio_ && loaded_ && eof_ && !soundOpen_ && !noSound_ && timePos_ + 1.0 < duration_) {
+        NoSound();
+        hudDirty_ = true;
+    }
+}
+
+void VideoPlayer::NoSound() {
+    noSound_ = true;
+    errorText_ = "No hay salida de sonido. Conecta altavoces o auriculares y dale al play";
 }
 
 bool VideoPlayer::WantsFrame() {
@@ -423,6 +438,12 @@ void VideoPlayer::Command(std::initializer_list<const char*> args) {
 }
 
 void VideoPlayer::TogglePause() {
+    if (mpv_ && noSound_) { // now there may be where to play it
+        const std::string path = path_;
+        std::string error;
+        Open(win_, path, volume_, muted_, 0.0, error);
+        return;
+    }
     if (!mpv_ || !loaded_) return;
     lastToggleRestarted_ = eof_;
     if (eof_) {

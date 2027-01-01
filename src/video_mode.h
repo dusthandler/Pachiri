@@ -514,6 +514,8 @@ private:
         api.observe_property(mpv_, 9, "dheight", MPV_FORMAT_INT64);
         api.observe_property(mpv_, 10, "speed", MPV_FORMAT_DOUBLE);
         if (audio_) api.observe_property(mpv_, 11, "metadata", MPV_FORMAT_NODE);
+        if (audio_) api.observe_property(mpv_, 12, "current-ao", MPV_FORMAT_STRING);
+        soundOpen_ = false;
         subMargin_ = 34;          // mpv's default sub-margin-y
         subsRaised_ = false;
         wakeupPending_ = false;
@@ -576,6 +578,7 @@ private:
                 case 8: width_ = (p->format == MPV_FORMAT_INT64) ? *static_cast<int64_t*>(p->data) : 0; redrawTop = true; ClampPan(); PushZoom(); break;
                 case 9: height_ = (p->format == MPV_FORMAT_INT64) ? *static_cast<int64_t*>(p->data) : 0; redrawTop = true; ClampPan(); PushZoom(); break;
                 case 10: if (p->format == MPV_FORMAT_DOUBLE) speed_ = *static_cast<double*>(p->data); redrawBottom = true; break;
+                case 12: soundOpen_ = p->format == MPV_FORMAT_STRING; break;
                 case 11: {
                     const auto tags = pachiri_audio::ReadTags(p->format == MPV_FORMAT_NODE ? static_cast<mpv_node*>(p->data) : nullptr);
                     title_ = FromUtf8(tags.title.c_str());
@@ -618,6 +621,8 @@ private:
                     errorText_ = audio_ ? L"No se pudo reproducir este audio" : L"No se pudo reproducir este vídeo";
                     if (!away_.empty() && pachiri_cloud::IsAway(path_)) { // it did not get here
                         errorText_ = L"No se ha podido traer de " + away_ + L". " + pachiri_cloud::Advice(away_);
+                    } else if (audio_ && ef->error == MPV_ERROR_AO_INIT_FAILED) {
+                        NoSound();
                     } else {
                         const char* why = api.error_string(ef->error);
                         if (why && *why) errorText_ += L" (" + FromUtf8(why) + L")";
@@ -631,8 +636,18 @@ private:
             default: break;
             }
         }
+        // A PC without speakers nor headphones: mpv goes to the end of the file without having played anything
+        if (audio_ && loaded_ && eof_ && !soundOpen_ && !noSound_ && timePos_ + 1.0 < duration_) {
+            NoSound();
+            redrawTop = true;
+        }
         if (redrawTop) DrawTop();
         if (redrawBottom) DrawBottom();
+    }
+
+    void NoSound() {
+        noSound_ = true;
+        errorText_ = L"No hay salida de sonido. Conecta altavoces o auriculares y dale al play";
     }
 
     // The cover of an audio file is, for mpv, a video of a single picture. It can be asked for once the file is playing
@@ -677,6 +692,12 @@ private:
     }
 
     void TogglePause() {
+        if (mpv_ && noSound_) { // now there may be where to play it
+            const std::wstring path = path_;
+            std::wstring error;
+            Open(parent_, path, dpi_, volume_, muted_, error);
+            return;
+        }
         if (!mpv_ || !loaded_) return;
         lastToggleRestarted_ = eof_;
         if (eof_) {
@@ -905,6 +926,7 @@ private:
         width_ = height_ = 0;
         tracks_.clear();
         errorText_.clear();
+        noSound_ = false;
         draggingSeek_ = draggingVolume_ = false;
         title_.clear();
         artist_.clear();
@@ -1937,6 +1959,7 @@ private:
     long long width_ = 0, height_ = 0;
     std::vector<TrackInfo> tracks_;
     std::wstring errorText_;
+    bool soundOpen_ = false, noSound_ = false;  // audio: there is a sound output open; there is none to open
 
     // UI state
     float hudAlpha_ = 0.0f;
