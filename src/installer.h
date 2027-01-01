@@ -66,20 +66,23 @@ inline constexpr const wchar_t* kVideoTypes[] = {
     L".mpg", L".mpeg", L".m2v", L".ts", L".m2ts", L".mts", L".3gp", L".3g2", L".ogv", L".vob", L".divx"
 };
 
-// What travels next to the exe: what plays videos and audio, what develops the RAW photos, and licenses.
+// What travels next to the exe: what plays videos and audio, what opens HEIC, AVIF and RAW photos, and licenses.
 struct Companion { const wchar_t* name; bool required; };
 inline constexpr Companion kCompanions[] = {
     { L"libmpv-2.dll", true },
-    { L"vulkan\\vulkan-1.dll", true },
-    { L"vulkan\\VulkanRT-License.txt", false },
+    { L"heif\\libheif.dll", true },
     { L"raw\\libraw.dll", true },
     { L"raw\\vcomp140.dll", true },
     { L"raw\\LibRaw-License.txt", false },
     { L"LICENSE.txt", false },
     { L"THIRD_PARTY_NOTICES.md", false },
+    { L"THIRD_PARTY_LICENSES.txt", false },
 };
+inline constexpr const wchar_t* kCompanionFolders[] = { L"heif", L"raw" };
 
-inline constexpr const wchar_t* kCompanionFolders[] = { L"vulkan", L"raw" };
+// What earlier versions brought and is no longer needed: until 1.1.0, the video engine asked for Vulkan
+inline constexpr const wchar_t* kRetired[] = { L"vulkan\\vulkan-1.dll", L"vulkan\\VulkanRT-License.txt" };
+inline constexpr const wchar_t* kRetiredFolders[] = { L"vulkan" };
 
 inline constexpr const wchar_t* kImageProgId = PACHIRI_APP_ID L".Image";
 inline constexpr const wchar_t* kVideoProgId = PACHIRI_APP_ID L".Video";
@@ -373,6 +376,16 @@ inline DWORD Patiently(F&& attempt) {
     return err;
 }
 
+inline void DeleteRetired(const std::wstring& dir) {
+    for (const wchar_t* name : kRetired) {
+        const std::wstring f = dir + L"\\" + name;
+        if (!FileExists(f)) continue;
+        SetFileAttributesW(f.c_str(), FILE_ATTRIBUTE_NORMAL);
+        DeleteFileW(f.c_str());
+    }
+    for (const wchar_t* folder : kRetiredFolders) RemoveDirectoryW((dir + L"\\" + folder).c_str());
+}
+
 inline bool CopyProgram(std::wstring& error) {
     const std::wstring self = SelfExe(), from = FolderOf(self), to = InstallDir();
     struct Job { std::wstring src, dst; bool copied; };
@@ -389,7 +402,7 @@ inline bool CopyProgram(std::wstring& error) {
     for (const wchar_t* folder : kCompanionFolders) CreateDirectoryW((to + L"\\" + folder).c_str(), nullptr);
 
     // First everything is copied under another name and then swapped, so a full disk never leaves half an update.
-    // The video engine weighs over 100 MB: it is copied only when it is a different one.
+    // The video engine weighs over 40 MB: it is copied only when it is a different one.
     DWORD err = ERROR_SUCCESS;
     std::wstring failed;
     for (size_t i = 0; i < jobs.size() && err == ERROR_SUCCESS; ++i) {
@@ -410,7 +423,7 @@ inline bool CopyProgram(std::wstring& error) {
         if (err != ERROR_SUCCESS) failed = j.dst;
         Trace("puesto en su sitio");
     }
-    if (err == ERROR_SUCCESS) return true;
+    if (err == ERROR_SUCCESS) { DeleteRetired(to); return true; }
     for (const Job& j : jobs) DeleteFileW((j.dst + L".nuevo").c_str());
     error = L"No se pudo copiar " + failed.substr(failed.find_last_of(L'\\') + 1) + L": " + WindowsError(err) + L".";
     return false;
@@ -591,6 +604,7 @@ inline bool Uninstall(std::wstring& error) {
         SetFileAttributesW(f.c_str(), FILE_ATTRIBUTE_NORMAL);
         Patiently([&] { return DeleteFileW(f.c_str()) != FALSE; });
     }
+    DeleteRetired(dir);
     DeleteFileW((dir + L"\\settings.ini").c_str());
     for (const wchar_t* folder : kCompanionFolders) RemoveDirectoryW((dir + L"\\" + folder).c_str());
     RemoveDirectoryW(dir.c_str());

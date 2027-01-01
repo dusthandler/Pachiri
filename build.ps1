@@ -40,12 +40,11 @@ if (-not $vcvars) {
     throw "No se encontro Visual Studio con las herramientas de C++ (vcvars64.bat). Instala 'Build Tools para Visual Studio' con 'Desarrollo para el escritorio con C++'."
 }
 
-# 3. Dependencies: video engine (libmpv, loaded only when a video is opened), the fallback Vulkan loader and LibRaw
-$mpvDir = Join-Path $root "third_party\mpv"
-$vkDir = Join-Path $root "third_party\vulkan"
+# 3. Dependencies: the engine (libmpv and libheif, loaded only when they are needed) and LibRaw
+$engineDir = Join-Path $root "third_party\engine"
 $rawSrc = Join-Path $root "third_party\libraw\LibRaw-0.22.3"
-if (-not (Test-Path (Join-Path $mpvDir "include\mpv\client.h")) -or -not (Test-Path (Join-Path $mpvDir "libmpv-2.dll")) -or
-    -not (Test-Path (Join-Path $vkDir "vulkan-1.dll")) -or -not (Test-Path (Join-Path $rawSrc "libraw\libraw.h"))) {
+if (-not (Test-Path (Join-Path $engineDir "libmpv-2.dll")) -or -not (Test-Path (Join-Path $engineDir "heif\libheif.dll")) -or
+    -not (Test-Path (Join-Path $rawSrc "libraw\libraw.h"))) {
     Write-Host "Faltan dependencias: descargandolas..."
     & (Join-Path $root "third_party\get_deps.ps1")
 }
@@ -68,7 +67,7 @@ if (-not (Test-Path (Join-Path $rawOut "libraw.dll")) -or -not (Test-Path (Join-
 
 # 5. Compile resource (/c65001 UTF-8, icon + manifest) + C++20 release binary (/utf-8, static CRT /MT, zero external DLLs)
 #    /MANIFEST:NO: the manifest comes from res\pachiri.manifest (embedded through pachiri.rc)
-$cmd = "`"$vcvars`" && cd /d `"$root`" && rc.exe /nologo /c65001 /i `"src`" /fo `"$buildDir\pachiri.res`" `"res\pachiri.rc`" && cl.exe /nologo /utf-8 /std:c++20 /O2 /GL /EHsc /MT /W3 /DNDEBUG $define /I`"third_party\mpv\include`" /I`"third_party\libraw\LibRaw-0.22.3`" /Fo:`"$buildDir\\`" /Fe:`"$buildDir\Pachiri.exe`" `"src\main.cpp`" `"$buildDir\pachiri.res`" /link /LTCG /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF /MANIFEST:NO"
+$cmd = "`"$vcvars`" && cd /d `"$root`" && rc.exe /nologo /c65001 /i `"src`" /fo `"$buildDir\pachiri.res`" `"res\pachiri.rc`" && cl.exe /nologo /utf-8 /std:c++20 /O2 /GL /EHsc /MT /W3 /DNDEBUG $define /I`"third_party\engine\include`" /I`"third_party\libraw\LibRaw-0.22.3`" /Fo:`"$buildDir\\`" /Fe:`"$buildDir\Pachiri.exe`" `"src\main.cpp`" `"$buildDir\pachiri.res`" /link /LTCG /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF /MANIFEST:NO"
 cmd.exe /c $cmd
 if ($LASTEXITCODE -ne 0) {
     throw "Error de compilacion (exit code $LASTEXITCODE)"
@@ -83,9 +82,9 @@ function Copy-IfChanged($src, $dst) {
         Copy-Item -Path $s.FullName -Destination $dst -Force
     }
 }
-Copy-IfChanged (Join-Path $mpvDir "libmpv-2.dll") (Join-Path $buildDir "libmpv-2.dll")
-Copy-IfChanged (Join-Path $vkDir "vulkan-1.dll") (Join-Path $buildDir "vulkan\vulkan-1.dll")
-Copy-IfChanged (Join-Path $vkDir "VulkanRT-License.txt") (Join-Path $buildDir "vulkan\VulkanRT-License.txt")
+foreach ($name in "libmpv-2.dll", "heif\libheif.dll", "THIRD_PARTY_LICENSES.txt") {
+    Copy-IfChanged (Join-Path $engineDir $name) (Join-Path $buildDir $name)
+}
 Copy-IfChanged (Join-Path $rawOut "libraw.dll") (Join-Path $buildDir "raw\libraw.dll")
 Copy-IfChanged (Join-Path $rawOut "vcomp140.dll") (Join-Path $buildDir "raw\vcomp140.dll")
 Get-Content (Join-Path $rawSrc "COPYRIGHT"), (Join-Path $rawSrc "LICENSE.LGPL") | Set-Content (Join-Path $buildDir "raw\LibRaw-License.txt") -Encoding ASCII

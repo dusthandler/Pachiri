@@ -96,7 +96,8 @@ inline bool LoadRawFile(IWICImagingFactory* wic, const std::wstring& path, Loade
     return true;
 }
 
-inline bool DecodeRawThumbnail(IWICImagingFactory* wic, const std::wstring& path, UINT maxW, UINT maxH, ThumbnailBitmapData& out) {
+// Of what WIC does not open: the RAW files, and HEIC and AVIF photos in a Windows without their extensions
+inline bool ThumbnailByLoading(IWICImagingFactory* wic, const std::wstring& path, UINT maxW, UINT maxH, ThumbnailBitmapData& out) {
     LoadedImage img;
     LoadOptions opt;
     opt.maxW = maxW;

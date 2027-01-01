@@ -39,6 +39,7 @@
 #include "video_mode.h"
 #include "image_loader.h"
 #include "raw_image.h"
+#include "heif_image.h"
 #include "image_props.h"
 #include "thumb_worker.h"
 #include "prefetcher.h"

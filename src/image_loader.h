@@ -92,6 +92,11 @@ struct LoadedImage {
     bool unreadable = false;   // it failed because the file could not be read: trying again can help
     std::wstring storeProduct; // it failed because Windows needs this extension of the Microsoft Store
 
+    // HEIC and AVIF opened by Pachiri itself, without Windows
+    bool ownDecoder = false;
+    std::vector<uint8_t> profile; // ICC; empty if the colors are the usual ones
+    std::vector<uint8_t> exif;    // data of the shot, as in a TIFF
+
     // Camera RAW files
     std::shared_ptr<const pachiri_raw::Info> raw; // data of the shot; null for everything else
     UINT jpegWidth = 0, jpegHeight = 0; // the JPEG that the camera put inside, upright; 0 if there is none
@@ -481,6 +486,26 @@ inline bool ProfileLooksLikeSrgb(const std::vector<uint8_t>& p) {
            std::search(p.begin(), p.end(), std::begin(ube), std::end(ube)) != p.end();
 }
 
+// The same picture in sRGB. If its profile already is that, or it cannot be used, as it was
+inline ComPtr<IWICBitmapSource> ProfileToSrgb(IWICImagingFactory* wic, IWICColorContext* profile, IWICBitmapSource* src) {
+    ComPtr<IWICBitmapSource> result = src;
+    UINT cb = 0;
+    if (FAILED(profile->GetProfileBytes(0, nullptr, &cb)) || cb == 0 || cb > 16u * 1024u * 1024u) return result;
+    std::vector<uint8_t> bytes(cb);
+    if (FAILED(profile->GetProfileBytes(cb, bytes.data(), &cb))) return result;
+    if (ProfileLooksLikeSrgb(bytes)) return result;
+
+    ComPtr<IWICColorContext> srgb;
+    ComPtr<IWICColorTransform> xf;
+    if (SUCCEEDED(wic->CreateColorContext(&srgb)) &&
+        SUCCEEDED(srgb->InitializeFromExifColorSpace(1)) &&
+        SUCCEEDED(wic->CreateColorTransformer(&xf)) &&
+        SUCCEEDED(xf->Initialize(src, profile, srgb.Get(), GUID_WICPixelFormat32bppBGRA))) {
+        result = xf;
+    }
+    return result;
+}
+
 // Converts photos with an embedded non-sRGB profile (Display P3 from phones, Adobe RGB from cameras)
 // to sRGB so colors look like in the Windows Photos app instead of dull / oversaturated.
 inline ComPtr<IWICBitmapSource> ApplyColorManagement(IWICImagingFactory* wic, IWICBitmapFrameDecode* frame, IWICBitmapSource* src) {
@@ -496,26 +521,9 @@ inline ComPtr<IWICBitmapSource> ApplyColorManagement(IWICImagingFactory* wic, IW
     UINT got = 0;
     if (FAILED(frame->GetColorContexts(n, raw.data(), &got)) || got == 0) return result;
 
-    IWICColorContext* profile = nullptr;
-    for (UINT i = 0; i < got && !profile; ++i) {
+    for (UINT i = 0; i < got; ++i) {
         WICColorContextType type{};
-        if (SUCCEEDED(raw[i]->GetType(&type)) && type == WICColorContextProfile) profile = raw[i];
-    }
-    if (!profile) return result;
-
-    UINT cb = 0;
-    if (FAILED(profile->GetProfileBytes(0, nullptr, &cb)) || cb == 0 || cb > 16u * 1024u * 1024u) return result;
-    std::vector<uint8_t> bytes(cb);
-    if (FAILED(profile->GetProfileBytes(cb, bytes.data(), &cb))) return result;
-    if (ProfileLooksLikeSrgb(bytes)) return result;
-
-    ComPtr<IWICColorContext> srgb;
-    ComPtr<IWICColorTransform> xf;
-    if (SUCCEEDED(wic->CreateColorContext(&srgb)) &&
-        SUCCEEDED(srgb->InitializeFromExifColorSpace(1)) &&
-        SUCCEEDED(wic->CreateColorTransformer(&xf)) &&
-        SUCCEEDED(xf->Initialize(src, profile, srgb.Get(), GUID_WICPixelFormat32bppBGRA))) {
-        result = xf;
+        if (SUCCEEDED(raw[i]->GetType(&type)) && type == WICColorContextProfile) return ProfileToSrgb(wic, raw[i], src);
     }
     return result;
 }
@@ -813,8 +821,16 @@ inline bool LoadImageStream(IWICImagingFactory* wic, IStream* stream, LoadedImag
 
 // Camera RAW files: raw_image.h
 inline bool LoadRawFile(IWICImagingFactory* wic, const std::wstring& path, LoadedImage& out, const LoadOptions& opt);
-inline bool DecodeRawThumbnail(IWICImagingFactory* wic, const std::wstring& path, UINT maxW, UINT maxH, ThumbnailBitmapData& out);
+inline bool ThumbnailByLoading(IWICImagingFactory* wic, const std::wstring& path, UINT maxW, UINT maxH, ThumbnailBitmapData& out);
 inline bool ReadRawJpeg(IWICImagingFactory* wic, const std::wstring& path, std::vector<uint8_t>& jpeg, UINT& w, UINT& h, UINT& orientation);
+
+// HEIC and AVIF photos in a Windows without their extensions: heif_image.h
+inline bool LoadHeifFile(IWICImagingFactory* wic, const std::wstring& path, LoadedImage& out, const LoadOptions& opt);
+namespace pachiri_heif {
+inline bool OpensItself(const std::wstring& path);
+inline bool IsHeifInside(const std::wstring& path);
+inline bool Available();
+}
 
 inline bool LoadImageFile(IWICImagingFactory* wic, const std::wstring& path, LoadedImage& out, const LoadOptions& opt = LoadOptions{}) {
     out = LoadedImage{};
@@ -836,7 +852,13 @@ inline bool LoadImageFile(IWICImagingFactory* wic, const std::wstring& path, Loa
         if (st.cbSize.QuadPart == 0) { out.error = L"El archivo está vacío"; return false; }
         out.fileSize = st.cbSize.QuadPart;
     }
-    if (LoadImageStream(wic, stream.Get(), out, opt)) return true;
+    const bool ours = pachiri_heif::OpensItself(path);
+    if (!ours && LoadImageStream(wic, stream.Get(), out, opt)) return true;
+    if (ours || (pachiri_heif::IsHeifInside(path) && pachiri_heif::Available())) {
+        out = LoadedImage{};
+        out.path = path;
+        return LoadHeifFile(wic, path, out, opt);
+    }
     const auto missing = pachiri_codecs::Missing(path);
     if (!missing.empty()) {
         out.error = pachiri_codecs::Explain(missing);
@@ -846,7 +868,7 @@ inline bool LoadImageFile(IWICImagingFactory* wic, const std::wstring& path, Loa
 }
 
 inline bool DecodeThumbnail(IWICImagingFactory* wic, const std::wstring& path, UINT maxW, UINT maxH, ThumbnailBitmapData& out) {
-    if (pachiri_raw::IsRaw(path)) return DecodeRawThumbnail(wic, path, maxW, maxH, out);
+    if (pachiri_raw::IsRaw(path) || pachiri_heif::OpensItself(path)) return ThumbnailByLoading(wic, path, maxW, maxH, out);
     ComPtr<IStream> stream;
     if (FAILED(SHCreateStreamOnFileEx(path.c_str(), STGM_READ | STGM_SHARE_DENY_NONE,
                                       FILE_ATTRIBUTE_NORMAL, FALSE, nullptr, &stream)) || !stream) {
@@ -1170,14 +1192,17 @@ inline SaveResult SaveImageEdit(
     ComPtr<IWICBitmapDecoder> srcDec;
     ComPtr<IWICBitmapFrameDecode> srcFrame;
     GUID srcFmt{};
-    if (!img.raw && SUCCEEDED(wic->CreateDecoderFromFilename(img.path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &srcDec))) {
+    if (!img.raw && !full.ownDecoder && SUCCEEDED(wic->CreateDecoderFromFilename(img.path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &srcDec))) {
         srcDec->GetContainerFormat(&srcFmt);
         UINT fc = 0;
         srcDec->GetFrameCount(&fc);
         srcDec->GetFrame(SelectBestFrameIndex(srcDec.Get(), srcFmt, fc), &srcFrame);
     }
     const bool sameContainer = srcFrame && !fmt.onlyCopy && srcFmt == fmt.container;
-    const UINT srcColorCount = CountColorContexts(srcFrame.Get());
+    ComPtr<IWICColorContext> ownProfile; // the one of a photo that Pachiri has opened without WIC
+    if (!full.profile.empty() && (FAILED(wic->CreateColorContext(&ownProfile)) ||
+                                  FAILED(ownProfile->InitializeFromMemory(full.profile.data(), (UINT)full.profile.size())))) ownProfile.Reset();
+    const UINT srcColorCount = ownProfile ? 1 : CountColorContexts(srcFrame.Get());
     const bool writeAlpha = anyAlpha && !fmt.isJpeg;
 
     auto encode = [&](bool withMeta, bool withColor) -> HRESULT {
@@ -1229,7 +1254,10 @@ inline SaveResult SaveImageEdit(
                     }
                 }
             }
-            if (withColor && srcFrame) CopyColorContexts(wic, srcFrame.Get(), frameEncode.Get());
+            if (withColor && ownProfile) {
+                IWICColorContext* one = ownProfile.Get();
+                frameEncode->SetColorContexts(1, &one);
+            } else if (withColor && srcFrame) CopyColorContexts(wic, srcFrame.Get(), frameEncode.Get());
 
             UINT outW = 0, outH = 0;
             currentSrc->GetSize(&outW, &outH);

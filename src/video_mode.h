@@ -101,27 +101,12 @@ struct MpvApi {
             error = L"Falta el motor de vídeo y audio (libmpv-2.dll) junto a Pachiri.exe";
             return false;
         }
-        // libmpv needs vulkan-1.dll (the Vulkan loader, installed with the graphics driver) just to load,
-        // even though Pachiri plays through Direct3D 11. If Windows has none (no graphics driver installed,
-        // some virtual machines), use the copy that ships with Pachiri. It lives in a subfolder so it never
-        // replaces a newer one from the driver; once loaded, libmpv uses it.
-        HMODULE vulkan = LoadLibraryExW(L"vulkan-1.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (!vulkan) {
-            std::wstring bundled = std::wstring(exe) + L"\\vulkan\\vulkan-1.dll";
-            vulkan = LoadLibraryExW(bundled.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-        }
         // Full path + altered search path: never picks up a libmpv from somewhere else on the PC
         dll = LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
         if (!dll) {
-            DWORD code = GetLastError();
-            if (!vulkan) {
-                error = L"No se pueden reproducir vídeos ni audios: falta Vulkan (vulkan-1.dll). "
-                        L"Instala o actualiza el controlador de la tarjeta gráfica, o reinstala Pachiri.";
-            } else if (code == ERROR_BAD_EXE_FORMAT) {
-                error = L"El motor de vídeo (libmpv-2.dll) no es para este Windows de 64 bits. Reinstala Pachiri.";
-            } else {
-                error = L"No se pudo cargar el motor de vídeo (error " + std::to_wstring(code) + L"). Reinstala Pachiri.";
-            }
+            const DWORD code = GetLastError();
+            error = code == ERROR_BAD_EXE_FORMAT ? L"El motor de vídeo (libmpv-2.dll) no es para este Windows de 64 bits. Reinstala Pachiri."
+                                                 : L"No se pudo cargar el motor de vídeo (error " + std::to_wstring(code) + L"). Reinstala Pachiri.";
             return false;
         }
         bool ok = true;

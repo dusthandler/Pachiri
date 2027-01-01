@@ -80,6 +80,42 @@ inline std::wstring FormatNumber(double v, int decimals) {
     return s;
 }
 
+// The data of a photo that Windows does not open, read by Windows all the same: it is put in a JPEG of one pixel, in memory
+inline ComPtr<IPropertyStore> ReadExif(const std::vector<uint8_t>& exif) {
+    static const CLSID kPhotoMetadataHandler = { 0xa38b883c, 0x1682, 0x497e, { 0x97, 0xb0, 0x0a, 0x3a, 0x9e, 0x80, 0x16, 0x82 } };
+    if (exif.empty() || exif.size() > 65000) return nullptr; // what fits in a JPEG
+    ComPtr<IWICImagingFactory> wic;
+    ComPtr<IWICBitmapEncoder> encoder;
+    ComPtr<IWICBitmapFrameEncode> frame;
+    ComPtr<IStream> made;
+    WICPixelFormatGUID format = GUID_WICPixelFormat24bppBGR;
+    BYTE white[3] = { 255, 255, 255 };
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) ||
+        FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &made)) ||
+        FAILED(wic->CreateEncoder(GUID_ContainerFormatJpeg, nullptr, &encoder)) ||
+        FAILED(encoder->Initialize(made.Get(), WICBitmapEncoderNoCache)) ||
+        FAILED(encoder->CreateNewFrame(&frame, nullptr)) || FAILED(frame->Initialize(nullptr)) || FAILED(frame->SetSize(1, 1)) ||
+        FAILED(frame->SetPixelFormat(&format)) || FAILED(frame->WritePixels(1, 3, 3, white)) || FAILED(frame->Commit()) ||
+        FAILED(encoder->Commit())) return nullptr;
+    HGLOBAL memory = nullptr;
+    STATSTG st{};
+    if (FAILED(GetHGlobalFromStream(made.Get(), &memory)) || FAILED(made->Stat(&st, STATFLAG_NONAME))) return nullptr;
+    std::vector<uint8_t> block = { 'E', 'x', 'i', 'f', 0, 0 }, jpeg;
+    block.insert(block.end(), exif.begin(), exif.end());
+    if (const void* p = GlobalLock(memory)) {
+        jpeg = pachiri_raw::WithExif(static_cast<const uint8_t*>(p), (size_t)st.cbSize.QuadPart, block);
+        GlobalUnlock(memory);
+    }
+    ComPtr<IStream> stream;
+    stream.Attach(SHCreateMemStream(jpeg.data(), (UINT)jpeg.size()));
+    ComPtr<IInitializeWithStream> reader;
+    ComPtr<IPropertyStore> store;
+    if (!stream || FAILED(CoCreateInstance(kPhotoMetadataHandler, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&reader))) ||
+        FAILED(reader->Initialize(stream.Get(), STGM_READ))) return nullptr;
+    reader.As(&store);
+    return store;
+}
+
 // What the camera wrote in a RAW. Windows does not know how to read every brand; LibRaw does
 inline void AddShotDetails(const pachiri_raw::Info& d, std::vector<PropSection>& sections) {
     auto text = [](const std::string& s) {
@@ -121,9 +157,12 @@ inline std::vector<PropSection> LoadImageDetails(const LoadedImage& img, UINT di
     std::vector<PropSection> sections;
     if (filePath.empty()) return sections;
 
-    ComPtr<IPropertyStore> store;
+    ComPtr<IPropertyStore> file, shot;
     SHGetPropertyStoreFromParsingName(
-        filePath.c_str(), nullptr, GPS_DEFAULT, IID_PPV_ARGS(&store));
+        filePath.c_str(), nullptr, GPS_DEFAULT, IID_PPV_ARGS(&file));
+    shot = file;
+    if (img.ownDecoder) if (auto own = ReadExif(img.exif)) shot = own;
+    ComPtr<IPropertyStore> store = shot; // where the next ones are looked for
 
     auto addIfPresent = [&](PropSection& sec, const wchar_t* label, const PROPERTYKEY& key) {
         if (!store) return;
@@ -150,7 +189,10 @@ inline std::vector<PropSection> LoadImageDetails(const LoadedImage& img, UINT di
             sec.rows.push_back({ L"Animación", std::to_wstring(img.frames.size()) + L" fotogramas" });
         }
         if (img.raw) sec.rows.push_back({ L"Mostrando", img.developed ? L"El RAW revelado" : L"El JPG de la cámara" });
-        else {
+        else if (img.ownDecoder) {
+            sec.rows.push_back({ L"Bits por color", std::to_wstring(img.srcBitsPerChannel) });
+            sec.rows.push_back({ L"Compresión", pachiri_codecs::HeifCodec(filePath).name });
+        } else {
             addIfPresent(sec, L"Resolución horizontal", PKEY_Image_HorizontalResolution);
             addIfPresent(sec, L"Resolución vertical",   PKEY_Image_VerticalResolution);
             addIfPresent(sec, L"Profundidad en bits",   PKEY_Image_BitDepth);
@@ -215,6 +257,7 @@ inline std::vector<PropSection> LoadImageDetails(const LoadedImage& img, UINT di
     }
 
     // 5. ARCHIVO
+    store = file;
     {
         PropSection sec{ L"ARCHIVO", {} };
         std::filesystem::path p(filePath);
