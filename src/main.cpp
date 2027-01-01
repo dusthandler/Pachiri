@@ -3813,6 +3813,7 @@ private:
         case WM_CLOSE: {
             StopWaiting();
             RememberWindow();
+            if (VideoActive()) ShowWindow(hwnd_, SW_HIDE); // with some videos, the graphics driver takes more than a second to let go
             CloseVideo(); // mpv's window lives inside ours: shut it down before destroying the parent
             DestroyWindow(hwnd_);
             return 0;
