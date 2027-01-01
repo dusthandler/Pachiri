@@ -141,21 +141,21 @@ inline bool Decode(const std::vector<uint8_t>& file, UINT maxW, UINT maxH, Pictu
     if (!CheckDecodeBudget((UINT)out.fullW, (UINT)out.fullH, error)) return false;
     out.bits = (std::max)(8, lib.heif_image_handle_get_luma_bits_per_pixel(photo.get()));
 
-    Handle small(nullptr, lib.heif_image_handle_release);
+    Handle thumb(nullptr, lib.heif_image_handle_release);
     const double s = maxW > 0 && maxH > 0 ? (std::min)({ 1.0, (double)maxW / out.fullW, (double)maxH / out.fullH }) : 1.0;
     heif_item_id id = 0;
     if (s * (std::max)(out.fullW, out.fullH) <= 512 && lib.heif_image_handle_get_number_of_thumbnails(photo.get()) > 0 &&
         lib.heif_image_handle_get_list_of_thumbnail_IDs(photo.get(), &id, 1) == 1) {
         heif_image_handle* t = nullptr;
         if (lib.heif_image_handle_get_thumbnail(photo.get(), id, &t).code == heif_error_Ok && t) {
-            small.reset(t);
+            thumb.reset(t);
             const int w = lib.heif_image_handle_get_width(t), h = lib.heif_image_handle_get_height(t);
             const bool bigEnough = w >= out.fullW * s * 0.9 && h >= out.fullH * s * 0.9;
             const bool sameShape = w > 0 && h > 0 && std::fabs((double)w / h * out.fullH / out.fullW - 1) < 0.05; // some do not turn it
-            if (!bigEnough || !sameShape) small.reset();
+            if (!bigEnough || !sameShape) thumb.reset();
         }
     }
-    const heif_image_handle* use = small ? small.get() : photo.get();
+    const heif_image_handle* use = thumb ? thumb.get() : photo.get();
 
     heif_image* decoded = nullptr;
     const heif_error e = lib.heif_decode_image(use, &decoded, heif_colorspace_RGB, heif_chroma_interleaved_RGBA, nullptr);
